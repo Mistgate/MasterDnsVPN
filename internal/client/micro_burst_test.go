@@ -145,7 +145,7 @@ func TestSendPipelinedMicroBurstSuccess(t *testing.T) {
 	cfg.MaxBurstLossRatio = 0.20
 	cfg.AutoSaveRankedResolvers = false
 	codec := clientTestCredential()
-	c := New(cfg, nil, codec)
+	c := newClientForTest(cfg, nil, codec)
 
 	conn := Connection{
 		Domain:        "example.com",
@@ -201,7 +201,7 @@ func TestSendPipelinedMicroBurstRejectsPartialTrain(t *testing.T) {
 			// would qualify without the full-train guard.
 			cfg.MaxBurstLossRatio = 1
 			codec := clientTestCredential()
-			c := New(cfg, nil, codec)
+			c := newClientForTest(cfg, nil, codec)
 			defer c.Close()
 			conn := Connection{Domain: "example.com", ResolverLabel: addr, Key: addr + "#example.com"}
 			transport, err := c.newUDPQueryTransport(context.Background(), addr)
@@ -238,7 +238,7 @@ func TestSendPipelinedMicroBurstDetectsRateLimiting(t *testing.T) {
 	cfg.MaxBurstLossRatio = 0.20
 	cfg.AutoSaveRankedResolvers = false
 	codec := clientTestCredential()
-	c := New(cfg, nil, codec)
+	c := newClientForTest(cfg, nil, codec)
 
 	conn := Connection{
 		Domain:        "example.com",
@@ -303,7 +303,7 @@ func TestDiscoveryEngine_UDPQualificationRankingAndSelection(t *testing.T) {
 	cfg.MaxBurstLossRatio = 0.20
 
 	codec := clientTestCredential()
-	c := New(cfg, nil, codec)
+	c := newClientForTest(cfg, nil, codec)
 	c.syncedDownloadMTU = 400
 	c.syncedUploadMTU = 100
 
@@ -381,7 +381,7 @@ func TestDiscoveryEngine_UDPQualificationRankingAndSelection(t *testing.T) {
 				lossCfg.MaxBurstLossRatio = maxLoss
 				lossCfg.MinBurstThroughputKBps = 0
 				lossCfg.MicroBurstPacketCount = 6
-				client := New(lossCfg, nil, codec)
+				client := newClientForTest(lossCfg, nil, codec)
 				client.syncedDownloadMTU, client.syncedUploadMTU = 400, 100
 				candidate := Connection{Key: "partial-loss", Domain: "example.com", ResolverLabel: addr}
 				client.balancer.SetConnections([]*Connection{&candidate})
@@ -403,7 +403,7 @@ func TestDiscoveryEngine_UDPQualificationRankingAndSelection(t *testing.T) {
 		cfgStrict := cfg
 		// Set impossibly high min throughput requirement so none qualify
 		cfgStrict.MinBurstThroughputKBps = 100000.0
-		cStrict := New(cfgStrict, nil, codec)
+		cStrict := newClientForTest(cfgStrict, nil, codec)
 		cStrict.syncedDownloadMTU = 400
 		cStrict.syncedUploadMTU = 100
 		cStrict.balancer.SetConnections(ptrs)
@@ -451,7 +451,7 @@ func TestSendPipelinedMicroBurstDeterministicTimestampPairing(t *testing.T) {
 	cfg.Domains = []string{"example.com"}
 	cfg.AutoSaveRankedResolvers = false
 	codec := clientTestCredential()
-	c := New(cfg, nil, codec)
+	c := newClientForTest(cfg, nil, codec)
 
 	conn := Connection{
 		Domain:        "example.com",
@@ -529,7 +529,7 @@ func TestStartupQualificationRejectsMalformedBurst(t *testing.T) {
 			}()
 			cfg := config.DefaultClientConfig()
 			cfg.AutoSaveRankedResolvers = false
-			c := New(cfg, nil, codec)
+			c := newClientForTest(cfg, nil, codec)
 			transport, err := c.newUDPQueryTransport(context.Background(), serverConn.LocalAddr().String())
 			if err != nil {
 				t.Fatal(err)

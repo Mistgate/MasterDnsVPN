@@ -2,6 +2,7 @@ package security
 
 import (
 	"crypto/ecdh"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -23,9 +24,10 @@ import (
 )
 
 const (
-	ProtocolVersion       = byte(1)
+	ProtocolVersion       = byte(2)
 	CredentialIDSize      = 8
 	CredentialKeySize     = 32
+	ServerKeySize         = 32
 	InitHeaderSize        = 1 + CredentialIDSize + 4 + 32
 	InitParametersSize    = 9
 	SessionInitSize       = InitHeaderSize + InitParametersSize + chacha20poly1305.Overhead
@@ -34,7 +36,9 @@ const (
 	TagSize               = chacha20poly1305.Overhead
 	ReplayWindowSize      = 2048
 	ProbeKindMTU          = byte(0x50)
-	ProbeHeaderSize       = 1 + 1 + CredentialIDSize + chacha20poly1305.NonceSize
+	ProbeKindAnswer       = byte(0x51)
+	ProbeHeaderSize       = 1 + 1 + CredentialIDSize + 32 + chacha20poly1305.NonceSize
+	ProbeAnswerHeaderSize = 1 + 1 + chacha20poly1305.NonceSize
 	MaxHandshakeSize      = 1024
 	MaxFramePlaintextSize = 65535
 	MaxFrameSize          = FramePrefixSize + MaxFramePlaintextSize + chacha20poly1305.Overhead
@@ -57,6 +61,20 @@ var (
 	ErrAuthentication   = errors.New("authentication failed")
 	ErrReplay           = errors.New("replayed frame")
 	ErrCounterExhausted = errors.New("frame counter exhausted; a new session is required")
+	ErrRateLimited      = errors.New("handshake budget exhausted")
+)
+
+// Domain separation labels. Every string that feeds a hash, a nonce or a key
+// derivation carries the protocol version.
+const (
+	labelInitNonce     = "masterdnsvpn-go/init/v2"
+	labelAcceptNonce   = "masterdnsvpn-go/accept/v2"
+	labelAcceptAAD     = "masterdnsvpn-go/accept-aad/v2"
+	infoClientToServer = "masterdnsvpn-go v2 client-to-server"
+	infoServerToClient = "masterdnsvpn-go v2 server-to-client"
+	infoKidMaskInit    = "masterdnsvpn-go v2 kid-mask init"
+	infoKidMaskProbe   = "masterdnsvpn-go v2 kid-mask probe"
+	infoDecoy          = "masterdnsvpn-go v2 decoy"
 )
 
 type Credential struct {
@@ -78,22 +96,182 @@ func ParseCredential(value string) (Credential, error) {
 	if _, err := hex.Decode(credential.KID[:], []byte(parts[0])); err != nil {
 		return Credential{}, ErrInvalidMessage
 	}
-	switch len(parts[1]) {
-	case 2 * CredentialKeySize:
-		if _, err := hex.Decode(credential.Key[:], []byte(parts[1])); err != nil {
-			return Credential{}, ErrInvalidMessage
-		}
-	case base64.RawURLEncoding.EncodedLen(CredentialKeySize):
-		key, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
-		if err != nil || len(key) != CredentialKeySize {
-			return Credential{}, ErrInvalidMessage
-		}
-		copy(credential.Key[:], key)
-	default:
-		return Credential{}, ErrInvalidMessage
+	key, err := parseKey32(parts[1])
+	if err != nil {
+		return Credential{}, err
 	}
+	credential.Key = key
 	credential.ID = strings.ToLower(parts[0])
 	return credential, nil
+}
+
+// parseKey32 reads a 32-byte key written as 64 hex characters or as 43
+// base64url characters without padding.
+func parseKey32(text string) ([32]byte, error) {
+	var key [32]byte
+	switch len(text) {
+	case 64:
+		if _, err := hex.Decode(key[:], []byte(text)); err != nil {
+			return key, ErrInvalidMessage
+		}
+	case base64.RawURLEncoding.EncodedLen(32):
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(text)
+		if err != nil || len(raw) != 32 {
+			return key, ErrInvalidMessage
+		}
+		copy(key[:], raw)
+	default:
+		return key, ErrInvalidMessage
+	}
+	return key, nil
+}
+
+// ServerKey is the static X25519 key of a server. Its public half reaches every
+// device with the device credential (the Mistgate panel issues it); a client
+// seals the device id of INIT and of every probe under it, so only the server
+// can tell which device a message comes from.
+type ServerKey struct {
+	private *ecdh.PrivateKey
+	public  [ServerKeySize]byte
+	// decoy keys the AEAD opening of a device id the server does not know, so
+	// that a known and an unknown id cost the same.
+	decoy [32]byte
+}
+
+// NewServerKey wraps a 32-byte X25519 private key.
+func NewServerKey(private []byte) (*ServerKey, error) {
+	key, err := ecdh.X25519().NewPrivateKey(private)
+	if err != nil {
+		return nil, ErrInvalidMessage
+	}
+	k := &ServerKey{private: key}
+	copy(k.public[:], key.PublicKey().Bytes())
+	mac := hmac.New(sha256.New, key.Bytes())
+	mac.Write([]byte(infoDecoy))
+	mac.Sum(k.decoy[:0])
+	return k, nil
+}
+
+// GenerateServerKey makes a new server key from crypto/rand (random may be nil).
+func GenerateServerKey(random io.Reader) (*ServerKey, error) {
+	if random == nil {
+		random = rand.Reader
+	}
+	private, err := ecdh.X25519().GenerateKey(random)
+	if err != nil {
+		return nil, err
+	}
+	return NewServerKey(private.Bytes())
+}
+
+// ParseServerKey reads the private key: 64 hex or 43 base64url characters.
+func ParseServerKey(text string) (*ServerKey, error) {
+	raw, err := parseKey32(strings.TrimSpace(text))
+	if err != nil {
+		return nil, err
+	}
+	return NewServerKey(raw[:])
+}
+
+// ParseServerPublicKey reads the public key a device is given: 64 hex or 43
+// base64url characters. A key that cannot be used for a key agreement (a
+// low-order point) is refused.
+func ParseServerPublicKey(text string) ([ServerKeySize]byte, error) {
+	key, err := parseKey32(strings.TrimSpace(text))
+	if err != nil {
+		return key, err
+	}
+	peer, err := ecdh.X25519().NewPublicKey(key[:])
+	if err != nil {
+		return [ServerKeySize]byte{}, ErrInvalidMessage
+	}
+	probe, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return [ServerKeySize]byte{}, err
+	}
+	if _, err := probe.ECDH(peer); err != nil {
+		return [ServerKeySize]byte{}, ErrInvalidMessage
+	}
+	return key, nil
+}
+
+func (k *ServerKey) Public() [ServerKeySize]byte { return k.public }
+
+// PrivateBytes returns the private key, for tools that generate and store keys.
+func (k *ServerKey) PrivateBytes() []byte { return k.private.Bytes() }
+
+// openKID recovers the device id of a message from its masked form: the one
+// X25519 operation the server spends on a message that has not authenticated.
+// admit, when not nil, is called right before it and may refuse the message.
+func (k *ServerKey) openKID(masked, clientPublic []byte, info string, admit func() bool) ([CredentialIDSize]byte, error) {
+	var kid [CredentialIDSize]byte
+	if k == nil || k.private == nil {
+		return kid, ErrInvalidMessage
+	}
+	if admit != nil && !admit() {
+		return kid, ErrRateLimited
+	}
+	peer, err := ecdh.X25519().NewPublicKey(clientPublic)
+	if err != nil {
+		return kid, ErrAuthentication
+	}
+	shared, err := k.private.ECDH(peer)
+	if err != nil {
+		return kid, ErrAuthentication
+	}
+	mask := kidMask(shared, clientPublic, k.public[:], info)
+	for i := range kid {
+		kid[i] = masked[i] ^ mask[i]
+	}
+	return kid, nil
+}
+
+// credentialKeyFor returns the key to open a message of kid with: the device's
+// own, or a key no device has. The AEAD opening that follows then does the same
+// work in both cases and fails only for the unknown one.
+func (k *ServerKey) credentialKeyFor(index CredentialIndex, kid [CredentialIDSize]byte) (Credential, bool, [CredentialKeySize]byte) {
+	mac := hmac.New(sha256.New, k.decoy[:])
+	mac.Write(kid[:])
+	var key [CredentialKeySize]byte
+	mac.Sum(key[:0])
+	credential, ok := index.Lookup(kid)
+	if ok {
+		key = credential.Key
+	}
+	return credential, ok, key
+}
+
+// kidMask is the pad that hides the device id: HKDF-SHA256 over the X25519
+// result of the client's ephemeral key and the server's static key. It is new for
+// every message because the ephemeral key is. It is not an authenticator: the
+// device key's AEAD, whose AAD covers the masked id, authenticates the message.
+func kidMask(shared, clientPublic, serverPublic []byte, info string) [CredentialIDSize]byte {
+	salt := make([]byte, 0, len(clientPublic)+len(serverPublic))
+	salt = append(salt, clientPublic...)
+	salt = append(salt, serverPublic...)
+	var mask [CredentialIDSize]byte
+	if _, err := io.ReadFull(hkdf.New(sha256.New, shared, salt, []byte(info)), mask[:]); err != nil {
+		panic("hkdf: " + err.Error())
+	}
+	return mask
+}
+
+// maskedKID is what a client puts on the wire in place of its device id.
+func maskedKID(ephemeral *ecdh.PrivateKey, serverPublic [ServerKeySize]byte, kid [CredentialIDSize]byte, info string) ([CredentialIDSize]byte, error) {
+	var masked [CredentialIDSize]byte
+	peer, err := ecdh.X25519().NewPublicKey(serverPublic[:])
+	if err != nil {
+		return masked, ErrInvalidMessage
+	}
+	shared, err := ephemeral.ECDH(peer)
+	if err != nil {
+		return masked, ErrInvalidMessage
+	}
+	mask := kidMask(shared, ephemeral.PublicKey().Bytes(), serverPublic[:], info)
+	for i := range masked {
+		masked[i] = kid[i] ^ mask[i]
+	}
+	return masked, nil
 }
 
 func LoadCredential(path string) (Credential, error) {
@@ -188,7 +366,7 @@ type ClientHandshake struct {
 	init       []byte
 }
 
-func NewClientHandshake(credential Credential, parameters [InitParametersSize]byte, now time.Time, random io.Reader) (*ClientHandshake, []byte, error) {
+func NewClientHandshake(credential Credential, serverPublic [ServerKeySize]byte, parameters [InitParametersSize]byte, now time.Time, random io.Reader) (*ClientHandshake, []byte, error) {
 	if random == nil {
 		random = rand.Reader
 	}
@@ -196,14 +374,17 @@ func NewClientHandshake(credential Credential, parameters [InitParametersSize]by
 	if err != nil {
 		return nil, nil, fmt.Errorf("generate X25519 client key: %w", err)
 	}
-	message, err := BuildSessionInit(credential, parameters, uint32(now.Unix()), private)
+	message, err := BuildSessionInit(credential, serverPublic, parameters, uint32(now.Unix()), private)
 	if err != nil {
 		return nil, nil, err
 	}
 	return &ClientHandshake{credential: credential, private: private, init: append([]byte(nil), message...)}, message, nil
 }
 
-func BuildSessionInit(credential Credential, parameters [InitParametersSize]byte, timestamp uint32, ephemeral *ecdh.PrivateKey) ([]byte, error) {
+// BuildSessionInit builds INIT: ver | masked kid 8 | ts 4 | e_c 32 | AEAD_psk(parameters).
+// The masked kid is the device id XOR a pad derived from X25519(e_c, server
+// static key), so it is different in every INIT and only the server can undo it.
+func BuildSessionInit(credential Credential, serverPublic [ServerKeySize]byte, parameters [InitParametersSize]byte, timestamp uint32, ephemeral *ecdh.PrivateKey) ([]byte, error) {
 	if ephemeral == nil || len(ephemeral.PublicKey().Bytes()) != 32 {
 		return nil, ErrInvalidMessage
 	}
@@ -211,9 +392,13 @@ func BuildSessionInit(credential Credential, parameters [InitParametersSize]byte
 	if err != nil {
 		return nil, err
 	}
+	masked, err := maskedKID(ephemeral, serverPublic, credential.KID, infoKidMaskInit)
+	if err != nil {
+		return nil, err
+	}
 	message := make([]byte, SessionInitSize)
 	message[0] = ProtocolVersion
-	copy(message[1:1+CredentialIDSize], credential.KID[:])
+	copy(message[1:1+CredentialIDSize], masked[:])
 	binary.BigEndian.PutUint32(message[9:13], timestamp)
 	copy(message[13:InitHeaderSize], ephemeral.PublicKey().Bytes())
 	nonce := initNonce(message[:InitHeaderSize])
@@ -221,27 +406,34 @@ func BuildSessionInit(credential Credential, parameters [InitParametersSize]byte
 	return message, nil
 }
 
-func OpenSessionInit(message []byte, index CredentialIndex, now time.Time) (Credential, SessionInit, error) {
-	if len(message) != SessionInitSize || message[0] != ProtocolVersion || index == nil {
+// OpenSessionInit authenticates an INIT. The order is what keeps an unknown
+// sender cheap: length, version and clock first (no key operation); then one
+// X25519 with the server key, which admit may refuse (it is the server's budget
+// for work done on behalf of unauthenticated senders); then the lookup, and an
+// AEAD opening that happens for an unknown device too, under a decoy key.
+func OpenSessionInit(message []byte, key *ServerKey, index CredentialIndex, now time.Time, admit func() bool) (Credential, SessionInit, error) {
+	if len(message) != SessionInitSize || message[0] != ProtocolVersion || index == nil || key == nil {
 		return Credential{}, SessionInit{}, ErrInvalidMessage
-	}
-	var kid [CredentialIDSize]byte
-	copy(kid[:], message[1:9])
-	credential, ok := index.Lookup(kid)
-	if !ok {
-		return Credential{}, SessionInit{}, ErrUnknownKid
 	}
 	timestamp := binary.BigEndian.Uint32(message[9:13])
 	if !timestampInWindow(timestamp, now) {
 		return Credential{}, SessionInit{}, ErrTimestamp
 	}
-	aead, err := chacha20poly1305.New(credential.Key[:])
+	kid, err := key.openKID(message[1:9], message[13:InitHeaderSize], infoKidMaskInit, admit)
+	if err != nil {
+		return Credential{}, SessionInit{}, err
+	}
+	credential, known, pskKey := key.credentialKeyFor(index, kid)
+	aead, err := chacha20poly1305.New(pskKey[:])
 	if err != nil {
 		return Credential{}, SessionInit{}, err
 	}
 	nonce := initNonce(message[:InitHeaderSize])
-	parameters, err := aead.Open(nil, nonce[:], message[InitHeaderSize:], message[:InitHeaderSize])
-	if err != nil || len(parameters) != InitParametersSize {
+	parameters, openErr := aead.Open(nil, nonce[:], message[InitHeaderSize:], message[:InitHeaderSize])
+	if !known {
+		return Credential{}, SessionInit{}, ErrUnknownKid
+	}
+	if openErr != nil || len(parameters) != InitParametersSize {
 		return Credential{}, SessionInit{}, ErrAuthentication
 	}
 	var init SessionInit
@@ -351,7 +543,7 @@ func openAcceptPSK(key [CredentialKeySize]byte, initMessage, message []byte) ([]
 // INIT, so a (PSK, nonce) pair is never used for two different parameter sets.
 func initNonce(header []byte) [chacha20poly1305.NonceSize]byte {
 	h := sha256.New()
-	h.Write([]byte("masterdnsvpn-go/init/v1"))
+	h.Write([]byte(labelInitNonce))
 	h.Write(header)
 	sum := h.Sum(nil)
 	var nonce [chacha20poly1305.NonceSize]byte
@@ -361,7 +553,7 @@ func initNonce(header []byte) [chacha20poly1305.NonceSize]byte {
 
 func acceptNonce(initMessage, serverPublic []byte) [chacha20poly1305.NonceSize]byte {
 	h := sha256.New()
-	h.Write([]byte("masterdnsvpn-go/accept/v1"))
+	h.Write([]byte(labelAcceptNonce))
 	h.Write(initMessage)
 	h.Write(serverPublic)
 	sum := h.Sum(nil)
@@ -372,7 +564,7 @@ func acceptNonce(initMessage, serverPublic []byte) [chacha20poly1305.NonceSize]b
 
 func acceptAAD(initMessage, serverPublic []byte) []byte {
 	aad := make([]byte, 0, len(initMessage)+len(serverPublic)+24)
-	aad = append(aad, []byte("masterdnsvpn-go/accept-aad/v1")...)
+	aad = append(aad, []byte(labelAcceptAAD)...)
 	aad = append(aad, initMessage...)
 	aad = append(aad, serverPublic...)
 	return aad
@@ -387,10 +579,10 @@ func deriveDirectionalKeys(psk [CredentialKeySize]byte, shared, initMessage, acc
 	transcript = append(transcript, acceptMessage...)
 	salt := sha256.Sum256(transcript)
 	var keys DirectionalKeys
-	if _, err := io.ReadFull(hkdf.New(sha256.New, ikm, salt[:], []byte("masterdnsvpn-go v1 client-to-server")), keys.ClientToServer[:]); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, ikm, salt[:], []byte(infoClientToServer)), keys.ClientToServer[:]); err != nil {
 		return DirectionalKeys{}, err
 	}
-	if _, err := io.ReadFull(hkdf.New(sha256.New, ikm, salt[:], []byte("masterdnsvpn-go v1 server-to-client")), keys.ServerToClient[:]); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, ikm, salt[:], []byte(infoServerToClient)), keys.ServerToClient[:]); err != nil {
 		return DirectionalKeys{}, err
 	}
 	return keys, nil
@@ -571,9 +763,18 @@ type ProbeMessage struct {
 // remaining eight nonce bytes are random.
 func (p ProbeMessage) Timestamp() uint32 { return binary.BigEndian.Uint32(p.Nonce[:4]) }
 
-// SealProbe builds a pre-session probe or probe answer:
-// ver 1 | kind 1 | kid 8 | nonce 12 (ts 4 + random 8) | AEAD_psk(payload), AAD = header.
-func SealProbe(credential Credential, payload []byte, now time.Time, random io.Reader) ([]byte, error) {
+// SealProbe builds a pre-session probe, which a client sends:
+// ver 1 | kind 0x50 | masked kid 8 | e_c 32 | nonce 12 (ts 4 + random 8) | AEAD_psk(payload), AAD = header.
+// The masked kid is hidden the way INIT's is, under a fresh ephemeral key.
+func SealProbe(credential Credential, serverPublic [ServerKeySize]byte, payload []byte, now time.Time, random io.Reader) ([]byte, error) {
+	ephemeral, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	return sealProbeWithEphemeral(credential, serverPublic, payload, now, random, ephemeral)
+}
+
+func sealProbeWithEphemeral(credential Credential, serverPublic [ServerKeySize]byte, payload []byte, now time.Time, random io.Reader, ephemeral *ecdh.PrivateKey) ([]byte, error) {
 	if random == nil {
 		random = rand.Reader
 	}
@@ -584,11 +785,16 @@ func SealProbe(credential Credential, payload []byte, now time.Time, random io.R
 	if err != nil {
 		return nil, err
 	}
+	masked, err := maskedKID(ephemeral, serverPublic, credential.KID, infoKidMaskProbe)
+	if err != nil {
+		return nil, err
+	}
 	message := make([]byte, ProbeHeaderSize)
 	message[0] = ProtocolVersion
 	message[1] = ProbeKindMTU
-	copy(message[2:10], credential.KID[:])
-	nonce := message[10:ProbeHeaderSize]
+	copy(message[2:10], masked[:])
+	copy(message[10:42], ephemeral.PublicKey().Bytes())
+	nonce := message[42:ProbeHeaderSize]
 	binary.BigEndian.PutUint32(nonce[:4], uint32(now.Unix()))
 	if _, err := io.ReadFull(random, nonce[4:]); err != nil {
 		return nil, err
@@ -596,43 +802,73 @@ func SealProbe(credential Credential, payload []byte, now time.Time, random io.R
 	return aead.Seal(message, nonce, payload, message[:ProbeHeaderSize]), nil
 }
 
-func OpenProbe(message []byte, index CredentialIndex) (Credential, ProbeMessage, error) {
-	if len(message) < ProbeHeaderSize+chacha20poly1305.Overhead || len(message) > MaxHandshakeSize*4 || message[0] != ProtocolVersion || message[1] != ProbeKindMTU || index == nil {
+// OpenProbe authenticates a probe on the server. Like OpenSessionInit it does
+// one X25519 (after admit) and one AEAD opening whether the device is known or
+// not. It does not look at the clock: ProbeLimiter enforces freshness.
+func OpenProbe(message []byte, key *ServerKey, index CredentialIndex, admit func() bool) (Credential, ProbeMessage, error) {
+	if len(message) < ProbeHeaderSize+chacha20poly1305.Overhead+1 || len(message) > MaxHandshakeSize*4 || message[0] != ProtocolVersion || message[1] != ProbeKindMTU || index == nil || key == nil {
 		return Credential{}, ProbeMessage{}, ErrInvalidMessage
 	}
-	var kid [CredentialIDSize]byte
-	copy(kid[:], message[2:10])
-	credential, ok := index.Lookup(kid)
-	if !ok {
-		return Credential{}, ProbeMessage{}, ErrUnknownKid
-	}
-	probe, err := OpenProbeWithCredential(message, credential)
+	kid, err := key.openKID(message[2:10], message[10:42], infoKidMaskProbe, admit)
 	if err != nil {
 		return Credential{}, ProbeMessage{}, err
 	}
+	credential, known, pskKey := key.credentialKeyFor(index, kid)
+	aead, err := chacha20poly1305.New(pskKey[:])
+	if err != nil {
+		return Credential{}, ProbeMessage{}, err
+	}
+	plain, openErr := aead.Open(nil, message[42:ProbeHeaderSize], message[ProbeHeaderSize:], message[:ProbeHeaderSize])
+	if !known {
+		return Credential{}, ProbeMessage{}, ErrUnknownKid
+	}
+	if openErr != nil {
+		return Credential{}, ProbeMessage{}, ErrAuthentication
+	}
+	probe := ProbeMessage{KID: kid, Payload: plain}
+	copy(probe.Nonce[:], message[42:ProbeHeaderSize])
 	return credential, probe, nil
 }
 
-// OpenProbeWithCredential authenticates a probe. It does not look at the clock:
-// servers enforce freshness and uniqueness with ProbeLimiter, and clients only
-// need the tag to check an answer to a probe they sent.
-func OpenProbeWithCredential(message []byte, credential Credential) (ProbeMessage, error) {
-	if len(message) < ProbeHeaderSize+chacha20poly1305.Overhead || len(message) > MaxHandshakeSize*4 || message[0] != ProtocolVersion || message[1] != ProbeKindMTU || subtle.ConstantTimeCompare(message[2:10], credential.KID[:]) != 1 {
-		return ProbeMessage{}, ErrInvalidMessage
+// SealProbeAnswer builds the answer to a probe, which the server sends:
+// ver 1 | kind 0x51 | nonce 12 (ts 4 + random 8) | AEAD_psk(payload), AAD = header.
+// It carries no device id: the client knows whom it asked.
+func SealProbeAnswer(credential Credential, payload []byte, now time.Time, random io.Reader) ([]byte, error) {
+	if random == nil {
+		random = rand.Reader
+	}
+	if len(payload) > MaxHandshakeSize*4 {
+		return nil, ErrInvalidMessage
 	}
 	aead, err := chacha20poly1305.New(credential.Key[:])
 	if err != nil {
-		return ProbeMessage{}, err
+		return nil, err
 	}
-	plain, err := aead.Open(nil, message[10:ProbeHeaderSize], message[ProbeHeaderSize:], message[:ProbeHeaderSize])
+	message := make([]byte, ProbeAnswerHeaderSize)
+	message[0] = ProtocolVersion
+	message[1] = ProbeKindAnswer
+	nonce := message[2:ProbeAnswerHeaderSize]
+	binary.BigEndian.PutUint32(nonce[:4], uint32(now.Unix()))
+	if _, err := io.ReadFull(random, nonce[4:]); err != nil {
+		return nil, err
+	}
+	return aead.Seal(message, nonce, payload, message[:ProbeAnswerHeaderSize]), nil
+}
+
+// OpenProbeAnswer authenticates the answer to a probe the client sent.
+func OpenProbeAnswer(message []byte, credential Credential) ([]byte, error) {
+	if len(message) < ProbeAnswerHeaderSize+chacha20poly1305.Overhead || len(message) > MaxHandshakeSize*4 || message[0] != ProtocolVersion || message[1] != ProbeKindAnswer {
+		return nil, ErrInvalidMessage
+	}
+	aead, err := chacha20poly1305.New(credential.Key[:])
 	if err != nil {
-		return ProbeMessage{}, ErrAuthentication
+		return nil, err
 	}
-	var probe ProbeMessage
-	copy(probe.KID[:], message[2:10])
-	copy(probe.Nonce[:], message[10:ProbeHeaderSize])
-	probe.Payload = plain
-	return probe, nil
+	plain, err := aead.Open(nil, message[2:ProbeAnswerHeaderSize], message[ProbeAnswerHeaderSize:], message[:ProbeAnswerHeaderSize])
+	if err != nil {
+		return nil, ErrAuthentication
+	}
+	return plain, nil
 }
 
 const (

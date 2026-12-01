@@ -26,7 +26,17 @@ const (
 	e2eZone       = "v.example.com"
 	e2eCredential = "0102030405060708.000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	e2eBob        = "1112131415161718.101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f"
+	// the static key of the test server; every client holds its public half
+	e2eServerPrivate = "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
 )
+
+var e2eServerPublic = func() string {
+	public, err := mgdns.ServerPublicKey(e2eServerPrivate)
+	if err != nil {
+		panic(err)
+	}
+	return public
+}()
 
 // relay stands in for the recursive resolvers between a client and the server.
 // It receives the client's datagrams on a UDP socket, forwards them to
@@ -204,10 +214,11 @@ func startServer(t *testing.T, echo *echoServer, mutate func(*mgdns.ServerConfig
 	t.Helper()
 	e := &e2eServer{}
 	cfg := mgdns.ServerConfig{
-		Domains:   []string{e2eZone},
-		NSName:    "ns-k3x9ab.example.net",
-		NSAddress: netip.MustParseAddr("192.0.2.10"),
-		CheckKey:  []byte("0123456789abcdef"),
+		Domains:    []string{e2eZone},
+		NSName:     "ns-k3x9ab.example.net",
+		NSAddress:  netip.MustParseAddr("192.0.2.10"),
+		CheckKey:   []byte("0123456789abcdef"),
+		PrivateKey: e2eServerPrivate,
 		Dial: func(ctx context.Context, credentialID, network, address string) (net.Conn, error) {
 			e.dialed.Add(1)
 			e.creds.Store(credentialID, true)
@@ -238,6 +249,13 @@ func startServer(t *testing.T, echo *echoServer, mutate func(*mgdns.ServerConfig
 	e.cancel = cancel
 	server.Start(ctx)
 	t.Cleanup(cancel)
+	// Normal use, MTU discovery and reconnects included, must never meet the
+	// handshake budget: it is there for floods.
+	t.Cleanup(func() {
+		if limited := server.Stats().HandshakeLimited; limited != 0 {
+			t.Errorf("%d INIT or probe candidates were refused by the handshake budget during an ordinary test", limited)
+		}
+	})
 	return e
 }
 
@@ -290,6 +308,7 @@ func startClientWithLiveness(t *testing.T, secret string, liveness time.Duration
 	client, err := mgdns.NewClient(mgdns.ClientConfig{
 		Domains:         []string{e2eZone},
 		Credential:      secret,
+		ServerPublicKey: e2eServerPublic,
 		Resolvers:       resolvers,
 		IdleTimeout:     -1,
 		LivenessTimeout: liveness,
@@ -573,12 +592,13 @@ func TestFacadeLazySessionEndsWhenIdle(t *testing.T) {
 	var resolvers = []netip.AddrPort{netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(r.port()))}
 	saved := make(chan []netip.AddrPort, 8)
 	client, err := mgdns.NewClient(mgdns.ClientConfig{
-		Domains:     []string{e2eZone},
-		Credential:  e2eCredential,
-		Resolvers:   resolvers,
-		IdleTimeout: 800 * time.Millisecond,
-		SaveRanking: func(ranked []netip.AddrPort) { saved <- ranked },
-		LoadRanking: func() []netip.AddrPort { return resolvers },
+		Domains:         []string{e2eZone},
+		Credential:      e2eCredential,
+		ServerPublicKey: e2eServerPublic,
+		Resolvers:       resolvers,
+		IdleTimeout:     800 * time.Millisecond,
+		SaveRanking:     func(ranked []netip.AddrPort) { saved <- ranked },
+		LoadRanking:     func() []netip.AddrPort { return resolvers },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -626,10 +646,10 @@ func TestFacadeLazySessionEndsWhenIdle(t *testing.T) {
 }
 
 func TestFacadeInputValidation(t *testing.T) {
-	if _, err := mgdns.NewClient(mgdns.ClientConfig{Credential: e2eCredential}); err == nil {
+	if _, err := mgdns.NewClient(mgdns.ClientConfig{Credential: e2eCredential, ServerPublicKey: e2eServerPublic}); err == nil {
 		t.Error("a client without domains and resolvers was accepted")
 	}
-	if _, err := mgdns.NewClient(mgdns.ClientConfig{Domains: []string{e2eZone}, Credential: "nonsense", Resolvers: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:53")}}); err == nil {
+	if _, err := mgdns.NewClient(mgdns.ClientConfig{Domains: []string{e2eZone}, Credential: "nonsense", ServerPublicKey: e2eServerPublic, Resolvers: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:53")}}); err == nil {
 		t.Error("a malformed credential was accepted")
 	} else if strings.Contains(err.Error(), "nonsense") {
 		t.Error("the error echoes the credential")
@@ -637,7 +657,19 @@ func TestFacadeInputValidation(t *testing.T) {
 	if _, err := mgdns.NewServer(mgdns.ServerConfig{}); err == nil {
 		t.Error("a server without domains was accepted")
 	}
-	client, err := mgdns.NewClient(mgdns.ClientConfig{Domains: []string{e2eZone}, Credential: e2eCredential, Resolvers: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:53")}})
+	resolver := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:53")}
+	for name, key := range map[string]string{"missing": "", "short": "abc", "all zero": strings.Repeat("0", 64)} {
+		if _, err := mgdns.NewClient(mgdns.ClientConfig{Domains: []string{e2eZone}, Credential: e2eCredential, ServerPublicKey: key, Resolvers: resolver}); err == nil {
+			t.Errorf("a client with a %s server public key was accepted", name)
+		}
+	}
+	if _, err := mgdns.NewServer(mgdns.ServerConfig{Domains: []string{e2eZone}}); err == nil {
+		t.Error("a server without a private key was accepted")
+	}
+	if _, err := mgdns.NewServer(mgdns.ServerConfig{Domains: []string{e2eZone}, PrivateKey: "nonsense"}); err == nil {
+		t.Error("a server with a malformed private key was accepted")
+	}
+	client, err := mgdns.NewClient(mgdns.ClientConfig{Domains: []string{e2eZone}, Credential: e2eCredential, ServerPublicKey: e2eServerPublic, Resolvers: resolver})
 	if err != nil {
 		t.Fatal(err)
 	}

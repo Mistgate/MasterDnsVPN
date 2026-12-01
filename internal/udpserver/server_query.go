@@ -37,31 +37,33 @@ type queryContext struct {
 
 // QueryStats counts what HandleQuery did. All counters only grow.
 type QueryStats struct {
-	Queries      uint64 // every packet given to HandleQuery
-	Refused      uint64 // REFUSED: names outside every served zone
-	Truncated    uint64 // answers replaced by an empty TC=1 answer
-	Replays      uint64 // authenticated frames dropped by the replay window
-	CacheServed  uint64 // replayed frames answered from the answer cache
-	RateLimited  uint64 // frames dropped by the per-session request limit
-	ProbeLimited uint64 // probes refused by the per-credential budget or replay
-	Silent       uint64 // packets that got no answer at all
+	Queries          uint64 // every packet given to HandleQuery
+	Refused          uint64 // REFUSED: names outside every served zone
+	Truncated        uint64 // answers replaced by an empty TC=1 answer
+	Replays          uint64 // authenticated frames dropped by the replay window
+	CacheServed      uint64 // replayed frames answered from the answer cache
+	RateLimited      uint64 // frames dropped by the per-session request limit
+	ProbeLimited     uint64 // probes refused by the per-credential budget or replay
+	HandshakeLimited uint64 // INIT and probe candidates refused before any key operation (handshake budget)
+	Silent           uint64 // packets that got no answer at all
 }
 
 type serverStats struct {
-	queries, refused, truncated, replays, cacheServed, rateLimited, probeLimited, silent atomic.Uint64
+	queries, refused, truncated, replays, cacheServed, rateLimited, probeLimited, handshakeLimited, silent atomic.Uint64
 }
 
 // Stats returns a snapshot of the query counters.
 func (s *Server) Stats() QueryStats {
 	return QueryStats{
-		Queries:      s.stats.queries.Load(),
-		Refused:      s.stats.refused.Load(),
-		Truncated:    s.stats.truncated.Load(),
-		Replays:      s.stats.replays.Load(),
-		CacheServed:  s.stats.cacheServed.Load(),
-		RateLimited:  s.stats.rateLimited.Load(),
-		ProbeLimited: s.stats.probeLimited.Load(),
-		Silent:       s.stats.silent.Load(),
+		Queries:          s.stats.queries.Load(),
+		Refused:          s.stats.refused.Load(),
+		Truncated:        s.stats.truncated.Load(),
+		Replays:          s.stats.replays.Load(),
+		CacheServed:      s.stats.cacheServed.Load(),
+		RateLimited:      s.stats.rateLimited.Load(),
+		ProbeLimited:     s.stats.probeLimited.Load(),
+		HandshakeLimited: s.stats.handshakeLimited.Load(),
+		Silent:           s.stats.silent.Load(),
 	}
 }
 
@@ -218,8 +220,15 @@ func budgetPrefix(addr netip.Addr) netip.Prefix {
 
 // allow reports whether n more answer bytes may go to the network of addr.
 func (b *sourceBudget) allow(addr netip.Addr, n int, now time.Time) bool {
+	ok, _ := b.take(addr, n, now)
+	return ok
+}
+
+// take is allow that also says whether the network is tracked: false when the
+// table was full and the network got no bucket.
+func (b *sourceBudget) take(addr netip.Addr, n int, now time.Time) (allowed, tracked bool) {
 	if b == nil || b.rate <= 0 || !addr.IsValid() {
-		return true
+		return true, true
 	}
 	key := budgetPrefix(addr)
 	b.mu.Lock()
@@ -236,7 +245,7 @@ func (b *sourceBudget) allow(addr netip.Addr, n int, now time.Time) bool {
 	if bucket == nil {
 		if len(b.buckets) >= maxBudgetBuckets {
 			// Untracked networks must not receive an amplifying answer.
-			return false
+			return false, false
 		}
 		bucket = &budgetBucket{tokens: b.burst, last: now}
 		b.buckets[key] = bucket
@@ -249,8 +258,8 @@ func (b *sourceBudget) allow(addr netip.Addr, n int, now time.Time) bool {
 		bucket.last = now
 	}
 	if bucket.tokens < float64(n) {
-		return false
+		return false, true
 	}
 	bucket.tokens -= float64(n)
-	return true
+	return true, true
 }

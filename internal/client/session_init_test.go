@@ -242,7 +242,8 @@ func newSessionInitTestClient(t *testing.T, cfg config.ClientConfig, inactive ..
 	codec := clientTestCredential()
 
 	resolver, conn := listenTestResolver(t, "a")
-	c := New(cfg, nil, codec)
+	cfg.ServerPublicKey = clientTestServerPublicString()
+	c := newClientForTest(cfg, nil, codec)
 	c.balancer.SetConnections(append([]*Connection{conn}, inactive...))
 	c.balancer.SetConnectionMTU(conn.Key, 130, 210, 400)
 	c.balancer.SetConnectionValidity(conn.Key, true)
@@ -256,7 +257,7 @@ func buildTestSessionAccept(t *testing.T, c *Client, payload VpnProto.SessionAcc
 	if c.sessionHandshake == nil {
 		var parameters [security.InitParametersSize]byte
 		copy(parameters[5:], payload.VerifyCode[:])
-		handshake, initMessage, err := security.NewClientHandshake(c.credential, parameters, time.Now(), rand.Reader)
+		handshake, initMessage, err := security.NewClientHandshake(c.credential, c.serverPublic, parameters, time.Now(), rand.Reader)
 		if err != nil {
 			t.Fatalf("NewClientHandshake failed: %v", err)
 		}

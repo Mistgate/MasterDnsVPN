@@ -195,7 +195,7 @@ func TestPreSessionProbesAreRefusedForARemovedCredential(t *testing.T) {
 	server.SetCredentialIndex(nil)
 	var parameters [security.InitParametersSize]byte
 	binary.BigEndian.PutUint16(parameters[1:3], 100)
-	_, initMessage, err := security.NewClientHandshake(alice, parameters, time.Now(), nil)
+	_, initMessage, err := security.NewClientHandshake(alice, testServerPublic(t), parameters, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

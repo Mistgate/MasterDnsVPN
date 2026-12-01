@@ -7,6 +7,7 @@ VOLUME="masterdnsvpn-smoke-${RANDOM}-${RANDOM}"
 CONTAINER=""
 TEST_DIR="$(mktemp -d)"
 TEST_CREDENTIAL="0102030405060708.0000000000000000000000000000000000000000000000000000000000000000"
+TEST_SERVER_KEY="606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
 
 cleanup() {
   if [[ -n "${CONTAINER}" ]]; then
@@ -46,7 +47,7 @@ stop_cleanly() {
 docker volume create "${VOLUME}" >/dev/null
 CONTAINER="$(docker run -d --platform "${PLATFORM}" --network none \
   -e DOMAIN=smoke.example.com -v "${VOLUME}:/data" "${IMAGE}" \
-  -udp-host 127.0.0.1 -udp-port 15353 -device-credential "${TEST_CREDENTIAL}")"
+  -udp-host 127.0.0.1 -udp-port 15353 -device-credential "${TEST_CREDENTIAL}" -server-private-key "${TEST_SERVER_KEY}")"
 wait_until_ready
 stop_cleanly
 docker rm "${CONTAINER}" >/dev/null
@@ -55,7 +56,7 @@ CONTAINER=""
 # A fresh container must reuse /data without DOMAIN or access to GitHub.
 CONTAINER="$(docker run -d --platform "${PLATFORM}" --network none \
   -v "${VOLUME}:/data" "${IMAGE}" -udp-host 127.0.0.1 -udp-port 15353 \
-  -device-credential "${TEST_CREDENTIAL}")"
+  -device-credential "${TEST_CREDENTIAL}" -server-private-key "${TEST_SERVER_KEY}")"
 wait_until_ready
 stop_cleanly
 echo "${PLATFORM}: offline first boot, persisted config restart and SIGTERM passed."

@@ -73,11 +73,25 @@ func (s *Server) handleSecureTunnelCandidate(qc *queryContext, packet []byte, pa
 	}
 
 	// 2. INIT and pre-session probes share their first byte (the version) with
-	// session id 1, so they are tried after the session lookup and are answered
-	// only when they authenticate.
-	initLengthCandidate := len(wire) == security.SessionInitSize
-	if initLengthCandidate && wire[0] == security.ProtocolVersion {
-		if credential, init, err := security.OpenSessionInit(wire, s.credentialIndex, time.Now()); err == nil {
+	// the session id of that value, so they are tried after the session lookup
+	// and are answered only when they authenticate. Neither carries the device
+	// id in the clear: opening it costs one X25519 with the server key, which the
+	// handshake budget meters, and a message that fails gets no answer whether
+	// the device exists or not. A message is an INIT or a probe by its length (no
+	// probe is as short as an INIT), so it costs at most one such operation.
+	key := s.serverKey.Load()
+	admit := func() bool {
+		if s.handshakes.allow(qc.src.Addr(), time.Now()) {
+			return true
+		}
+		s.stats.handshakeLimited.Add(1)
+		return false
+	}
+	if len(wire) == security.SessionInitSize {
+		if wire[0] != security.ProtocolVersion {
+			return []byte{}
+		}
+		if credential, init, err := security.OpenSessionInit(wire, key, s.credentialIndex, time.Now(), admit); err == nil {
 			// Keep rejected INITs silent rather than letting the generic DNS
 			// fallback turn them into responses.
 			qc.authenticated = true
@@ -85,12 +99,12 @@ func (s *Server) handleSecureTunnelCandidate(qc *queryContext, packet []byte, pa
 				return response
 			}
 			qc.authenticated = false
-			return []byte{}
 		}
+		return []byte{}
 	}
 
 	if len(wire) >= 2 && wire[0] == security.ProtocolVersion && wire[1] == security.ProbeKindMTU {
-		credential, probe, probeErr := security.OpenProbe(wire, s.credentialIndex)
+		credential, probe, probeErr := security.OpenProbe(wire, key, s.credentialIndex, admit)
 		if probeErr != nil {
 			return []byte{}
 		}
@@ -105,9 +119,6 @@ func (s *Server) handleSecureTunnelCandidate(qc *queryContext, packet []byte, pa
 		}
 		qc.authenticated = true
 		return s.handleAuthenticatedMTUProbe(packet, parsed, credential, vpnPacket)
-	}
-	if initLengthCandidate {
-		return []byte{}
 	}
 	return nil
 }
@@ -376,7 +387,7 @@ func (s *Server) handleAuthenticatedMTUProbe(questionPacket []byte, parsed DnsPa
 	if err != nil {
 		return nil
 	}
-	envelope, err := security.SealProbe(credential, raw, time.Now(), nil)
+	envelope, err := security.SealProbeAnswer(credential, raw, time.Now(), nil)
 	if err != nil {
 		return nil
 	}

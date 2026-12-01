@@ -23,7 +23,7 @@ func TestFullSourceBudgetDoesNotAmplifyAuthenticatedInit(t *testing.T) {
 	}
 	server.sourceBudget.mu.Unlock()
 	var parameters [security.InitParametersSize]byte
-	_, init, err := security.NewClientHandshake(credential, parameters, now, rand.Reader)
+	_, init, err := security.NewClientHandshake(credential, testServerPublic(t), parameters, now, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

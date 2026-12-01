@@ -1405,7 +1405,7 @@ func (c *Client) buildMTUProbeQuery(domain string, packetType uint8, payload []b
 	if err != nil {
 		return nil, err
 	}
-	envelope, err := security.SealProbe(c.credential, raw, time.Now(), nil)
+	envelope, err := security.SealProbe(c.credential, c.serverPublic, raw, time.Now(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1417,11 +1417,11 @@ func (c *Client) extractMTUProbeResponse(response []byte, base64Reply bool) (Vpn
 	if err != nil {
 		return VpnProto.Packet{}, err
 	}
-	probe, err := security.OpenProbeWithCredential(envelope, c.credential)
+	plain, err := security.OpenProbeAnswer(envelope, c.credential)
 	if err != nil {
 		return VpnProto.Packet{}, err
 	}
-	return VpnProto.Parse(probe.Payload)
+	return VpnProto.Parse(plain)
 }
 
 func (c *Client) maxUploadMTUPayload(domain string) int {
@@ -1474,7 +1474,7 @@ func (c *Client) canBuildUploadPayload(domain string, payloadLen int) bool {
 	if err != nil {
 		return false
 	}
-	envelope, err := security.SealProbe(c.credential, raw, time.Now(), nil)
+	envelope, err := security.SealProbe(c.credential, c.serverPublic, raw, time.Now(), nil)
 	if err != nil {
 		return false
 	}
@@ -1569,7 +1569,7 @@ func (c *Client) encodedCharsForPacketPayload(packetType uint8, payloadLen int) 
 	if err != nil {
 		return 0
 	}
-	envelope, err := security.SealProbe(c.credential, raw, time.Now(), nil)
+	envelope, err := security.SealProbe(c.credential, c.serverPublic, raw, time.Now(), nil)
 	if err != nil {
 		return 0
 	}
@@ -1607,8 +1607,11 @@ func computeSafeUploadMTU(uploadMTU int, cryptoOverhead int) int {
 	return safe
 }
 
+// mtuCryptoOverhead is the margin safeUploadMTU keeps below the upload MTU. It
+// is the size of the probe envelope of protocol version 1 (22 + 16 bytes) and
+// does not follow the probe header, which now carries an ephemeral key.
 func mtuCryptoOverhead() int {
-	return security.ProbeHeaderSize + security.TagSize
+	return 22 + security.TagSize
 }
 
 // uploadProbeSlack is the number of bytes by which a pre-session MTU_UP probe

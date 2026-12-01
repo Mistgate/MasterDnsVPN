@@ -53,11 +53,34 @@ func be32(v uint32) []byte {
 	return b[:]
 }
 
-// refInit: ver 1 | kid 8 | ts 4 | e_c 32 | AEAD_psk(params), AAD = the first 45 bytes,
-// nonce = first 12 bytes of SHA-256("masterdnsvpn-go/init/v1" || header).
-func refInit(kid, psk []byte, ts uint32, clientPrivate, params []byte) []byte {
-	header := cat([]byte{1}, kid, be32(ts), refPublic(clientPrivate))
-	nonce := refHash12([]byte("masterdnsvpn-go/init/v1"), header)
+func refXor(a, b []byte) []byte {
+	out := make([]byte, len(a))
+	for i := range out {
+		out[i] = a[i] ^ b[i]
+	}
+	return out
+}
+
+// refMaskedKID: kid XOR the first 8 bytes of HKDF-SHA256(ikm = X25519(e_c, S),
+// salt = e_c_public || S_public, info).
+func refMaskedKID(kid, clientPrivate, serverPublic []byte, info string) []byte {
+	shared, err := curve25519.X25519(clientPrivate, serverPublic)
+	if err != nil {
+		panic(err)
+	}
+	mask := make([]byte, 8)
+	if _, err := io.ReadFull(hkdf.New(sha256.New, shared, cat(refPublic(clientPrivate), serverPublic), []byte(info)), mask); err != nil {
+		panic(err)
+	}
+	return refXor(kid, mask)
+}
+
+// refInit: ver 2 | masked kid 8 | ts 4 | e_c 32 | AEAD_psk(params), AAD = the first 45 bytes,
+// nonce = first 12 bytes of SHA-256("masterdnsvpn-go/init/v2" || header).
+func refInit(kid, psk []byte, ts uint32, clientPrivate, serverPublic, params []byte) []byte {
+	masked := refMaskedKID(kid, clientPrivate, serverPublic, "masterdnsvpn-go v2 kid-mask init")
+	header := cat([]byte{2}, masked, be32(ts), refPublic(clientPrivate))
+	nonce := refHash12([]byte("masterdnsvpn-go/init/v2"), header)
 	return cat(header, refSeal(psk, nonce, params, header))
 }
 
@@ -65,8 +88,8 @@ func refInit(kid, psk []byte, ts uint32, clientPrivate, params []byte) []byte {
 // directional keys derived by HKDF-SHA256(ikm = psk || X25519, salt = SHA-256(init || accept)).
 func refAccept(psk, initMessage, clientPrivate, serverPrivate []byte, sid byte, policy []byte) (accept, c2s, s2c []byte) {
 	serverPublic := refPublic(serverPrivate)
-	nonce := refHash12([]byte("masterdnsvpn-go/accept/v1"), initMessage, serverPublic)
-	aad := cat([]byte("masterdnsvpn-go/accept-aad/v1"), initMessage, serverPublic)
+	nonce := refHash12([]byte("masterdnsvpn-go/accept/v2"), initMessage, serverPublic)
+	aad := cat([]byte("masterdnsvpn-go/accept-aad/v2"), initMessage, serverPublic)
 	accept = cat(serverPublic, refSeal(psk, nonce, cat([]byte{sid}, policy), aad))
 
 	shared, err := curve25519.X25519(serverPrivate, refPublic(clientPrivate))
@@ -81,19 +104,27 @@ func refAccept(psk, initMessage, clientPrivate, serverPrivate []byte, sid byte, 
 		}
 		return out
 	}
-	return accept, derive("masterdnsvpn-go v1 client-to-server"), derive("masterdnsvpn-go v1 server-to-client")
+	return accept, derive("masterdnsvpn-go v2 client-to-server"), derive("masterdnsvpn-go v2 server-to-client")
 }
 
 // refFrame: sid 1 | ctr 4 | AEAD(plaintext), nonce = 8 zero bytes || ctr,
-// AAD = version 1 || sid || ctr.
+// AAD = version 2 || sid || ctr.
 func refFrame(key []byte, sid byte, counter uint32, plaintext []byte) []byte {
 	prefix := cat([]byte{sid}, be32(counter))
 	nonce := cat(make([]byte, 8), be32(counter))
-	return cat(prefix, refSeal(key, nonce, plaintext, cat([]byte{1}, prefix)))
+	return cat(prefix, refSeal(key, nonce, plaintext, cat([]byte{2}, prefix)))
 }
 
-// refProbe: ver 1 | kind 0x50 | kid 8 | nonce 12 (ts 4 || random 8) | AEAD_psk(payload), AAD = header.
-func refProbe(kid, psk []byte, ts uint32, random8 []byte, payload []byte) []byte {
-	header := cat([]byte{1, 0x50}, kid, be32(ts), random8)
-	return cat(header, refSeal(psk, header[10:22], payload, header))
+// refProbe: ver 2 | kind 0x50 | masked kid 8 | e_c 32 | nonce 12 (ts 4 || random 8) |
+// AEAD_psk(payload), AAD = header. The mask uses the "probe" label.
+func refProbe(kid, psk []byte, ts uint32, clientPrivate, serverPublic, random8 []byte, payload []byte) []byte {
+	masked := refMaskedKID(kid, clientPrivate, serverPublic, "masterdnsvpn-go v2 kid-mask probe")
+	header := cat([]byte{2, 0x50}, masked, refPublic(clientPrivate), be32(ts), random8)
+	return cat(header, refSeal(psk, header[42:54], payload, header))
+}
+
+// refProbeAnswer: ver 2 | kind 0x51 | nonce 12 (ts 4 || random 8) | AEAD_psk(payload), AAD = header.
+func refProbeAnswer(psk []byte, ts uint32, random8 []byte, payload []byte) []byte {
+	header := cat([]byte{2, 0x51}, be32(ts), random8)
+	return cat(header, refSeal(psk, header[2:14], payload, header))
 }

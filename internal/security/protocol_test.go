@@ -48,6 +48,15 @@ func vectorPrivateKey(t testing.TB, first byte) *ecdh.PrivateKey {
 	return key
 }
 
+func vectorServerKey(t testing.TB) *ServerKey {
+	t.Helper()
+	key, err := NewServerKey(seq(0x60, 32))
+	if err != nil {
+		t.Fatalf("NewServerKey failed: %v", err)
+	}
+	return key
+}
+
 func vectorParametersArray() [InitParametersSize]byte {
 	var parameters [InitParametersSize]byte
 	copy(parameters[:], vectorParameters)
@@ -63,6 +72,8 @@ type vectorSet struct {
 	serverCipher     *SessionCipher
 	credential       Credential
 	index            *MemoryCredentialIndex
+	serverKey        *ServerKey
+	serverPublic     [ServerKeySize]byte
 	clientHandshake  *ClientHandshake
 	clientPrivateKey *ecdh.PrivateKey
 }
@@ -75,8 +86,10 @@ func newVectorSet(t testing.TB) vectorSet {
 	if v.index, err = NewMemoryCredentialIndex([]Credential{v.credential}); err != nil {
 		t.Fatal(err)
 	}
+	v.serverKey = vectorServerKey(t)
+	v.serverPublic = v.serverKey.Public()
 	v.clientPrivateKey = vectorPrivateKey(t, 0x20)
-	if v.init, err = BuildSessionInit(v.credential, vectorParametersArray(), vectorTimestamp, v.clientPrivateKey); err != nil {
+	if v.init, err = BuildSessionInit(v.credential, v.serverPublic, vectorParametersArray(), vectorTimestamp, v.clientPrivateKey); err != nil {
 		t.Fatal(err)
 	}
 	if v.clientHandshake, err = newClientHandshakeWithPrivateKey(v.credential, v.init, v.clientPrivateKey); err != nil {
@@ -118,13 +131,15 @@ func newClientHandshakeWithPrivateKey(credential Credential, initMessage []byte,
 // TestReferenceImplementationMatchesPinnedVectors) and are the compatibility
 // contract for every later client and server.
 const (
-	pinnedInit   = "01000102030405060765010203358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662549e20b10eab6df8e903938a32264abef73d0a86678ccaf557b8"
-	pinnedAccept = "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51aba952de6f22221aa5d46f972f2fab61012ca7afe"
-	pinnedC2S    = "e3e5013200ed9f4fa7257c2cf846781e6d89cc58140464380dffff281e52f197"
-	pinnedS2C    = "29e276c7676ad92b6d8589aefab2242a31793976095e37a52a284742ef05ffec"
-	pinnedFrame0 = "7e00000000abc726be0a7f709104ac99a3664413fc45c484fa99197ade"
-	pinnedFrame5 = "7e00000005e43508d251046e4e98e3f2fb5c39861003c71daa7f00ff0d"
-	pinnedProbe  = "015000010203040506076553f100909192939495969764006137bcfe9c5425f399d7e25252b57881e05237a483f9bef5822bf5"
+	pinnedInit         = "0298f578954e75a5da65010203358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254be85ea78de4610fc661eab49a3741d084b3e07d8f92782c4cd"
+	pinnedAccept       = "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51ae545051766d312c4389e778ed31d11d48f4ab010"
+	pinnedC2S          = "ceee56f7f99b97a9f2b476a4af9a72ce7633cb06073f4061731020956e08e136"
+	pinnedS2C          = "b86d39f7c7102869845241cb85d5fee0108907eec1d35d2a4a6f825b6ab0008d"
+	pinnedFrame0       = "7e00000000d0d6ed89fc879a347ae5827f03be7f7231c09e2df1e6dae2"
+	pinnedFrame5       = "7e0000000540da4f36dd0d1a6d2182f45142d8533d02dd959e19d44b67"
+	pinnedProbe        = "0250de8d3590eb269f1a493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531d6553f100909192939495969764006137bcfe9c5425f399d7e29b47df525c96f9533e50acfdf14dbe06"
+	pinnedAnswer       = "02516553f1009091929394959697751c7d22bca1c1453de69ad9e79f791ba7bc66d60090c1427840906e2472"
+	pinnedServerPublic = "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f"
 )
 
 const pinnedProbeTS = uint32(1_700_000_000)
@@ -135,7 +150,11 @@ func TestReferenceImplementationMatchesPinnedVectors(t *testing.T) {
 	clientPrivate := seq(0x20, 32)
 	serverPrivate := seq(0x40, 32)
 
-	wantInit := refInit(credential.KID[:], credential.Key[:], vectorTimestamp, clientPrivate, vectorParameters)
+	serverStatic := seq(0x60, 32)
+	if !bytes.Equal(v.serverPublic[:], refPublic(serverStatic)) {
+		t.Fatal("server public key differs from the reference")
+	}
+	wantInit := refInit(credential.KID[:], credential.Key[:], vectorTimestamp, clientPrivate, refPublic(serverStatic), vectorParameters)
 	if !bytes.Equal(v.init, wantInit) {
 		t.Fatalf("INIT differs from the reference:\n got %x\nwant %x", v.init, wantInit)
 	}
@@ -166,19 +185,30 @@ func TestReferenceImplementationMatchesPinnedVectors(t *testing.T) {
 	}
 
 	random8 := seq(0x90, 8)
-	probe, err := SealProbe(credential, []byte("probe-payload"), time.Unix(int64(pinnedProbeTS), 0), bytes.NewReader(random8))
+	probe, err := sealProbeWithEphemeral(credential, v.serverPublic, []byte("probe-payload"), time.Unix(int64(pinnedProbeTS), 0), bytes.NewReader(random8), vectorPrivateKey(t, 0x80))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := refProbe(credential.KID[:], credential.Key[:], pinnedProbeTS, random8, []byte("probe-payload")); !bytes.Equal(probe, want) {
+	if want := refProbe(credential.KID[:], credential.Key[:], pinnedProbeTS, seq(0x80, 32), refPublic(serverStatic), random8, []byte("probe-payload")); !bytes.Equal(probe, want) {
 		t.Fatalf("probe differs from the reference:\n got %x\nwant %x", probe, want)
+	}
+	if len(probe) != 54+len("probe-payload")+16 {
+		t.Fatalf("probe is 54 header bytes + payload + 16 tag, got %d", len(probe))
+	}
+	answer, err := SealProbeAnswer(credential, []byte("answer-payload"), time.Unix(int64(pinnedProbeTS), 0), bytes.NewReader(random8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := refProbeAnswer(credential.Key[:], pinnedProbeTS, random8, []byte("answer-payload")); !bytes.Equal(answer, want) {
+		t.Fatalf("probe answer differs from the reference:\n got %x\nwant %x", answer, want)
 	}
 
 	for name, pair := range map[string][2]string{
 		"init": {hex.EncodeToString(v.init), pinnedInit}, "accept": {hex.EncodeToString(v.accept), pinnedAccept},
 		"c2s": {hex.EncodeToString(c2s), pinnedC2S}, "s2c": {hex.EncodeToString(s2c), pinnedS2C},
 		"frame0": {hex.EncodeToString(v.frame0), pinnedFrame0}, "frame5": {hex.EncodeToString(v.frame5), pinnedFrame5},
-		"probe": {hex.EncodeToString(probe), pinnedProbe},
+		"probe": {hex.EncodeToString(probe), pinnedProbe}, "answer": {hex.EncodeToString(answer), pinnedAnswer},
+		"server public": {hex.EncodeToString(v.serverPublic[:]), pinnedServerPublic},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("pinned %s vector changed:\n got %s\nwant %s", name, pair[0], pair[1])
@@ -190,11 +220,12 @@ func TestHandshakeEndToEndAgreesOnKeys(t *testing.T) {
 	credential := vectorCredential()
 	index, _ := NewMemoryCredentialIndex([]Credential{credential})
 	now := time.Unix(1_700_000_000, 0)
-	handshake, initMessage, err := NewClientHandshake(credential, vectorParametersArray(), now, nil)
+	serverKey := vectorServerKey(t)
+	handshake, initMessage, err := NewClientHandshake(credential, serverKey.Public(), vectorParametersArray(), now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotCredential, init, err := OpenSessionInit(initMessage, index, now)
+	gotCredential, init, err := OpenSessionInit(initMessage, serverKey, index, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +272,7 @@ func TestEveryFlippedByteFailsAuthentication(t *testing.T) {
 	for i := range v.init {
 		mutated := append([]byte(nil), v.init...)
 		mutated[i] ^= 1
-		if _, _, err := OpenSessionInit(mutated, v.index, now); err == nil {
+		if _, _, err := OpenSessionInit(mutated, v.serverKey, v.index, now, nil); err == nil {
 			t.Errorf("mutated INIT byte %d was accepted", i)
 		}
 	}
@@ -263,15 +294,26 @@ func TestEveryFlippedByteFailsAuthentication(t *testing.T) {
 			t.Errorf("mutated frame byte %d was accepted", i)
 		}
 	}
-	probe, err := SealProbe(v.credential, []byte("probe"), now, bytes.NewReader(seq(1, 8)))
+	probe, err := SealProbe(v.credential, v.serverPublic, []byte("probe"), now, bytes.NewReader(seq(1, 8)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range probe {
 		mutated := append([]byte(nil), probe...)
 		mutated[i] ^= 1
-		if _, err := OpenProbeWithCredential(mutated, v.credential); err == nil {
+		if _, _, err := OpenProbe(mutated, v.serverKey, v.index, nil); err == nil {
 			t.Errorf("mutated probe byte %d was accepted", i)
+		}
+	}
+	answer, err := SealProbeAnswer(v.credential, []byte("answer"), now, bytes.NewReader(seq(1, 8)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range answer {
+		mutated := append([]byte(nil), answer...)
+		mutated[i] ^= 1
+		if _, err := OpenProbeAnswer(mutated, v.credential); err == nil {
+			t.Errorf("mutated probe answer byte %d was accepted", i)
 		}
 	}
 	// Truncation and extension are rejected as well.
@@ -281,7 +323,7 @@ func TestEveryFlippedByteFailsAuthentication(t *testing.T) {
 			t.Errorf("frame truncated to %d bytes was accepted", size)
 		}
 	}
-	if _, _, err := OpenSessionInit(append(append([]byte(nil), v.init...), 0), v.index, now); err == nil {
+	if _, _, err := OpenSessionInit(append(append([]byte(nil), v.init...), 0), v.serverKey, v.index, now, nil); err == nil {
 		t.Error("INIT with a trailing byte was accepted")
 	}
 }
@@ -319,17 +361,18 @@ func TestInitTimestampWindowEdgesAndCredentialFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	const timestamp = uint32(1_700_000_000)
-	message, err := BuildSessionInit(credential, vectorParametersArray(), timestamp, vectorPrivateKey(t, 0x20))
+	serverKey := vectorServerKey(t)
+	message, err := BuildSessionInit(credential, serverKey.Public(), vectorParametersArray(), timestamp, vectorPrivateKey(t, 0x20))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, delta := range []int64{-120, -1, 0, 1, 120} {
-		if _, _, err := OpenSessionInit(message, index, time.Unix(int64(timestamp)+delta, 0)); err != nil {
+		if _, _, err := OpenSessionInit(message, serverKey, index, time.Unix(int64(timestamp)+delta, 0), nil); err != nil {
 			t.Errorf("INIT %+d s from its timestamp must be accepted: %v", delta, err)
 		}
 	}
 	for _, delta := range []int64{-121, 121, 3600, -3600} {
-		if _, _, err := OpenSessionInit(message, index, time.Unix(int64(timestamp)+delta, 0)); !errors.Is(err, ErrTimestamp) {
+		if _, _, err := OpenSessionInit(message, serverKey, index, time.Unix(int64(timestamp)+delta, 0), nil); !errors.Is(err, ErrTimestamp) {
 			t.Errorf("INIT %+d s from its timestamp must be refused with ErrTimestamp, got %v", delta, err)
 		}
 	}
@@ -337,26 +380,35 @@ func TestInitTimestampWindowEdgesAndCredentialFailures(t *testing.T) {
 	wrongKey := credential
 	wrongKey.Key[0] ^= 0xff
 	wrongKeyIndex, _ := NewMemoryCredentialIndex([]Credential{wrongKey})
-	if _, _, err := OpenSessionInit(message, wrongKeyIndex, time.Unix(int64(timestamp), 0)); !errors.Is(err, ErrAuthentication) {
+	if _, _, err := OpenSessionInit(message, serverKey, wrongKeyIndex, time.Unix(int64(timestamp), 0), nil); !errors.Is(err, ErrAuthentication) {
 		t.Fatalf("expected wrong-key authentication rejection, got %v", err)
 	}
 	unknown := credential
 	unknown.KID[0] ^= 0xff
 	unknownIndex, _ := NewMemoryCredentialIndex([]Credential{unknown})
-	if _, _, err := OpenSessionInit(message, unknownIndex, time.Unix(int64(timestamp), 0)); !errors.Is(err, ErrUnknownKid) {
+	if _, _, err := OpenSessionInit(message, serverKey, unknownIndex, time.Unix(int64(timestamp), 0), nil); !errors.Is(err, ErrUnknownKid) {
 		t.Fatalf("expected unknown-kid rejection, got %v", err)
 	}
-	if _, _, err := OpenSessionInit(message, nil, time.Unix(int64(timestamp), 0)); err == nil {
+	if _, _, err := OpenSessionInit(message, serverKey, nil, time.Unix(int64(timestamp), 0), nil); err == nil {
 		t.Fatal("a nil credential index must refuse everything")
 	}
 	var empty AtomicCredentialIndex
-	if _, _, err := OpenSessionInit(message, &empty, time.Unix(int64(timestamp), 0)); !errors.Is(err, ErrUnknownKid) {
+	if _, _, err := OpenSessionInit(message, serverKey, &empty, time.Unix(int64(timestamp), 0), nil); !errors.Is(err, ErrUnknownKid) {
 		t.Fatalf("an index that was never set must know no kid, got %v", err)
 	}
-	versioned := append([]byte(nil), message...)
-	versioned[0] = 2
-	if _, _, err := OpenSessionInit(versioned, index, time.Unix(int64(timestamp), 0)); err == nil {
-		t.Fatal("unsupported protocol version was accepted")
+	for _, version := range []byte{0, 1, 3} {
+		versioned := append([]byte(nil), message...)
+		versioned[0] = version
+		if _, _, err := OpenSessionInit(versioned, serverKey, index, time.Unix(int64(timestamp), 0), nil); err == nil {
+			t.Fatalf("protocol version %d was accepted", version)
+		}
+	}
+	if _, _, err := OpenSessionInit(message, nil, index, time.Unix(int64(timestamp), 0), nil); err == nil {
+		t.Fatal("a server without a static key accepted an INIT")
+	}
+	otherKey, _ := NewServerKey(seq(0x70, 32))
+	if _, _, err := OpenSessionInit(message, otherKey, index, time.Unix(int64(timestamp), 0), nil); !errors.Is(err, ErrUnknownKid) {
+		t.Fatalf("an INIT sealed under another server key must open as an unknown device, got %v", err)
 	}
 }
 
@@ -407,23 +459,28 @@ func TestLowOrderKeysAreRefused(t *testing.T) {
 		t.Skip("crypto/ecdh no longer rejects the all-zero shared secret")
 	}
 
-	// Client side: an INIT that carries a low-order e_c is built by a PSK holder
-	// (the all-zero point). The server refuses to make an ACCEPT for it.
-	header := cat([]byte{1}, credential.KID[:], be32(vectorTimestamp), zero)
-	nonce := refHash12([]byte("masterdnsvpn-go/init/v1"), header)
+	// Client side: an INIT that carries a low-order e_c can only be built by
+	// hand. The server cannot open its device id (the X25519 with the static key
+	// has no usable result), and BuildSessionAccept would refuse it anyway.
+	serverKey := vectorServerKey(t)
+	header := cat([]byte{ProtocolVersion}, make([]byte, 8), be32(vectorTimestamp), zero)
+	nonce := refHash12([]byte(labelInitNonce), header)
 	badInit := cat(header, refSeal(credential.Key[:], nonce, vectorParameters, header))
 	index, _ := NewMemoryCredentialIndex([]Credential{credential})
-	if _, _, err := OpenSessionInit(badInit, index, time.Unix(int64(vectorTimestamp), 0)); err != nil {
-		t.Fatalf("INIT with a low-order key is authentic, only its use must fail: %v", err)
+	if _, _, err := OpenSessionInit(badInit, serverKey, index, time.Unix(int64(vectorTimestamp), 0), nil); err == nil {
+		t.Fatal("an INIT with a low-order client key was opened")
 	}
 	if _, _, err := BuildSessionAccept(credential, badInit, 1, vectorPolicy, vectorPrivateKey(t, 0x40)); err == nil {
 		t.Fatal("ACCEPT was built for a low-order client key")
 	}
+	if _, err := ParseServerPublicKey(strings.Repeat("0", 64)); err == nil {
+		t.Fatal("a low-order server public key was accepted")
+	}
 
 	// Server side: an ACCEPT carrying e_s = 0, correctly sealed under the PSK.
 	v := newVectorSet(t)
-	acceptNonce := refHash12([]byte("masterdnsvpn-go/accept/v1"), v.init, zero)
-	aad := cat([]byte("masterdnsvpn-go/accept-aad/v1"), v.init, zero)
+	acceptNonce := refHash12([]byte(labelAcceptNonce), v.init, zero)
+	aad := cat([]byte(labelAcceptAAD), v.init, zero)
 	badAccept := cat(zero, refSeal(credential.Key[:], acceptNonce, cat([]byte{1}, vectorPolicy), aad))
 	if _, _, err := v.clientHandshake.OpenAccept(badAccept); err == nil {
 		t.Fatal("client accepted a low-order server key")
@@ -567,16 +624,18 @@ func TestConcurrentSealsUseDistinctCounters(t *testing.T) {
 func TestProbeRoundTripFreshnessReplayAndBudget(t *testing.T) {
 	credential := vectorCredential()
 	index, _ := NewMemoryCredentialIndex([]Credential{credential})
+	serverKey := vectorServerKey(t)
+	serverPublic := serverKey.Public()
 	now := time.Unix(1_700_000_000, 0)
 
-	probe, err := SealProbe(credential, []byte("payload"), now, bytes.NewReader(seq(1, 8)))
+	probe, err := SealProbe(credential, serverPublic, []byte("payload"), now, bytes.NewReader(seq(1, 8)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(probe) != ProbeHeaderSize+len("payload")+TagSize || ProbeHeaderSize != 22 {
-		t.Fatalf("probe layout is 22 header bytes + payload + 16 tag, got header %d total %d", ProbeHeaderSize, len(probe))
+	if len(probe) != ProbeHeaderSize+len("payload")+TagSize || ProbeHeaderSize != 54 {
+		t.Fatalf("probe layout is 54 header bytes + payload + 16 tag, got header %d total %d", ProbeHeaderSize, len(probe))
 	}
-	gotCredential, opened, err := OpenProbe(probe, index)
+	gotCredential, opened, err := OpenProbe(probe, serverKey, index, nil)
 	if err != nil || string(opened.Payload) != "payload" || gotCredential.ID != credential.ID || opened.Timestamp() != uint32(now.Unix()) {
 		t.Fatalf("probe round trip failed: %+v %v", opened, err)
 	}
@@ -593,13 +652,13 @@ func TestProbeRoundTripFreshnessReplayAndBudget(t *testing.T) {
 		}
 	}
 	// A stale or far-future probe is refused outright.
-	stale, _ := SealProbe(credential, []byte("x"), now.Add(-121*time.Second), bytes.NewReader(seq(2, 8)))
-	_, staleProbe, _ := OpenProbe(stale, index)
+	stale, _ := SealProbe(credential, serverPublic, []byte("x"), now.Add(-121*time.Second), bytes.NewReader(seq(2, 8)))
+	_, staleProbe, _ := OpenProbe(stale, serverKey, index, nil)
 	if limiter.Allow(credential.KID, staleProbe.Nonce, now) {
 		t.Fatal("a probe older than 120 s was accepted")
 	}
-	future, _ := SealProbe(credential, []byte("x"), now.Add(121*time.Second), bytes.NewReader(seq(3, 8)))
-	_, futureProbe, _ := OpenProbe(future, index)
+	future, _ := SealProbe(credential, serverPublic, []byte("x"), now.Add(121*time.Second), bytes.NewReader(seq(3, 8)))
+	_, futureProbe, _ := OpenProbe(future, serverKey, index, nil)
 	if limiter.Allow(credential.KID, futureProbe.Nonce, now) {
 		t.Fatal("a probe from more than 120 s in the future was accepted")
 	}
@@ -607,20 +666,20 @@ func TestProbeRoundTripFreshnessReplayAndBudget(t *testing.T) {
 	// 60 probes per minute per credential, the 61st is refused, the budget refills.
 	other := NewProbeLimiter()
 	for i := 0; i < ProbeBudgetPerMinute; i++ {
-		p, _ := SealProbe(credential, []byte{1}, now, bytes.NewReader(seq(byte(10+i), 8)))
-		_, m, _ := OpenProbe(p, index)
+		p, _ := SealProbe(credential, serverPublic, []byte{1}, now, bytes.NewReader(seq(byte(10+i), 8)))
+		_, m, _ := OpenProbe(p, serverKey, index, nil)
 		if !other.Allow(credential.KID, m.Nonce, now) {
 			t.Fatalf("probe %d of the budget was refused", i+1)
 		}
 	}
-	p, _ := SealProbe(credential, []byte{1}, now, bytes.NewReader(seq(200, 8)))
-	_, m, _ := OpenProbe(p, index)
+	p, _ := SealProbe(credential, serverPublic, []byte{1}, now, bytes.NewReader(seq(200, 8)))
+	_, m, _ := OpenProbe(p, serverKey, index, nil)
 	if other.Allow(credential.KID, m.Nonce, now) {
 		t.Fatal("the 61st probe in a minute was accepted")
 	}
 	later := now.Add(time.Minute)
-	p, _ = SealProbe(credential, []byte{1}, later, bytes.NewReader(seq(201, 8)))
-	_, m, _ = OpenProbe(p, index)
+	p, _ = SealProbe(credential, serverPublic, []byte{1}, later, bytes.NewReader(seq(201, 8)))
+	_, m, _ = OpenProbe(p, serverKey, index, nil)
 	if !other.Allow(credential.KID, m.Nonce, later) {
 		t.Fatal("the probe budget did not refill after a minute")
 	}
@@ -630,8 +689,30 @@ func TestProbeRoundTripFreshnessReplayAndBudget(t *testing.T) {
 	if !other.Allow(second.KID, m.Nonce, later) {
 		t.Fatal("budgets must be per credential")
 	}
-	if _, err := OpenProbeWithCredential(probe, second); err == nil {
-		t.Fatal("a probe opened under another credential")
+	secondIndex, _ := NewMemoryCredentialIndex([]Credential{second})
+	if _, _, err := OpenProbe(probe, serverKey, secondIndex, nil); !errors.Is(err, ErrUnknownKid) {
+		t.Fatalf("a probe of another device must open as unknown, got %v", err)
+	}
+	if _, err := OpenProbeAnswer(probe, credential); err == nil {
+		t.Fatal("a probe request opened as a probe answer")
+	}
+	answer, err := SealProbeAnswer(credential, []byte("answer"), now, bytes.NewReader(seq(5, 8)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answer) != ProbeAnswerHeaderSize+len("answer")+TagSize || ProbeAnswerHeaderSize != 14 {
+		t.Fatalf("probe answer layout is 14 header bytes + payload + 16 tag, got %d", len(answer))
+	}
+	if plain, err := OpenProbeAnswer(answer, credential); err != nil || string(plain) != "answer" {
+		t.Fatalf("probe answer round trip failed: %q %v", plain, err)
+	}
+	rekeyed := credential
+	rekeyed.Key[0] ^= 1
+	if _, err := OpenProbeAnswer(answer, rekeyed); err == nil {
+		t.Fatal("a probe answer opened under another credential")
+	}
+	if _, _, err := OpenProbe(answer, serverKey, index, nil); err == nil {
+		t.Fatal("a probe answer opened as a probe request")
 	}
 }
 
@@ -669,7 +750,7 @@ func FuzzSessionInit(f *testing.F) {
 		if len(wire) > MaxHandshakeSize {
 			return
 		}
-		_, init, err := OpenSessionInit(wire, v.index, time.Unix(int64(vectorTimestamp), 0))
+		_, init, err := OpenSessionInit(wire, v.serverKey, v.index, time.Unix(int64(vectorTimestamp), 0), nil)
 		if err == nil && !bytes.Equal(wire, v.init) {
 			t.Fatalf("an INIT the fuzzer made up authenticated: %x -> %+v", wire, init)
 		}
@@ -694,16 +775,24 @@ func FuzzSessionAccept(f *testing.F) {
 
 func FuzzProbe(f *testing.F) {
 	credential := vectorCredential()
-	seed, _ := SealProbe(credential, []byte("payload"), time.Unix(1_700_000_000, 0), bytes.NewReader(seq(1, 8)))
+	serverKey := vectorServerKey(f)
+	index, _ := NewMemoryCredentialIndex([]Credential{credential})
+	seed, _ := sealProbeWithEphemeral(credential, serverKey.Public(), []byte("payload"), time.Unix(1_700_000_000, 0), bytes.NewReader(seq(1, 8)), vectorPrivateKey(f, 0x80))
+	answerSeed, _ := SealProbeAnswer(credential, []byte("payload"), time.Unix(1_700_000_000, 0), bytes.NewReader(seq(1, 8)))
 	f.Add(seed)
+	f.Add(answerSeed)
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, wire []byte) {
 		if len(wire) > MaxHandshakeSize*4 {
 			return
 		}
-		probe, err := OpenProbeWithCredential(wire, credential)
+		_, probe, err := OpenProbe(wire, serverKey, index, nil)
 		if err == nil && !bytes.Equal(wire, seed) {
 			t.Fatalf("a probe the fuzzer made up authenticated: %x -> %+v", wire, probe)
+		}
+		plain, err := OpenProbeAnswer(wire, credential)
+		if err == nil && !bytes.Equal(wire, answerSeed) {
+			t.Fatalf("a probe answer the fuzzer made up authenticated: %x -> %x", wire, plain)
 		}
 	})
 }
@@ -739,5 +828,168 @@ func TestParseCredentialAcceptsHexAndBase64URLKeys(t *testing.T) {
 		if _, err := ParseCredential(text); err == nil {
 			t.Errorf("%s: %q was accepted", name, text)
 		}
+	}
+}
+
+// The device id is on the wire only masked with a pad that is new for every
+// message. A thousand INITs and a thousand probes of one device share no
+// header byte string, and none of them carries the id.
+func TestDeviceIDIsNeverOnTheWireAndChangesEveryTime(t *testing.T) {
+	credential := vectorCredential()
+	serverPublic := vectorServerKey(t).Public()
+	now := time.Unix(1_700_000_000, 0)
+	seen := make(map[string]bool)
+	for i := 0; i < 1000; i++ {
+		_, init, err := NewClientHandshake(credential, serverPublic, vectorParametersArray(), now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe, err := SealProbe(credential, serverPublic, []byte("p"), now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, masked := range map[string][]byte{"init": init[1:9], "probe": probe[2:10]} {
+			if bytes.Equal(masked, credential.KID[:]) || bytes.Contains(init, credential.KID[:]) || bytes.Contains(probe, credential.KID[:]) {
+				t.Fatalf("the device id is on the wire in a %s", name)
+			}
+			if seen[name+string(masked)] {
+				t.Fatalf("the masked device id of a %s repeated after %d messages", name, i)
+			}
+			seen[name+string(masked)] = true
+		}
+	}
+	// Two messages with the same ephemeral key still differ between an INIT and a
+	// probe: the mask is labelled.
+	ephemeral := vectorPrivateKey(t, 0x20)
+	init, _ := BuildSessionInit(credential, serverPublic, vectorParametersArray(), uint32(now.Unix()), ephemeral)
+	probe, _ := sealProbeWithEphemeral(credential, serverPublic, []byte("p"), now, nil, ephemeral)
+	if bytes.Equal(init[1:9], probe[2:10]) {
+		t.Fatal("INIT and probe use the same pad")
+	}
+}
+
+// Only the holder of the server's static key recovers the device id, and a
+// message for a device the server does not know costs the same key operations
+// as one it does: the server admits it, opens the device id, and opens the AEAD
+// under a decoy key.
+func TestOnlyTheServerKeyOpensTheDeviceIDAndAdmitGatesIt(t *testing.T) {
+	v := newVectorSet(t)
+	now := time.Unix(int64(vectorTimestamp), 0)
+	var admitted int
+	admit := func() bool { admitted++; return true }
+
+	if _, init, err := OpenSessionInit(v.init, v.serverKey, v.index, now, admit); err != nil || init.KID != v.credential.KID || admitted != 1 {
+		t.Fatalf("known device: %v admitted=%d", err, admitted)
+	}
+	// An unknown device (a well-formed INIT of someone with the public key) is
+	// admitted once, opens with the decoy key and is reported as unknown.
+	stranger := v.credential
+	stranger.KID[3] ^= 0xff
+	stranger.Key[0] ^= 0xff
+	message, err := BuildSessionInit(stranger, v.serverPublic, vectorParametersArray(), vectorTimestamp, vectorPrivateKey(t, 0x21))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted = 0
+	if _, _, err := OpenSessionInit(message, v.serverKey, v.index, now, admit); !errors.Is(err, ErrUnknownKid) || admitted != 1 {
+		t.Fatalf("unknown device: %v admitted=%d", err, admitted)
+	}
+	// A known device with a wrong key fails the same way, with another error
+	// that only the caller sees.
+	wrong := v.credential
+	wrong.Key[0] ^= 0xff
+	message, _ = BuildSessionInit(wrong, v.serverPublic, vectorParametersArray(), vectorTimestamp, vectorPrivateKey(t, 0x22))
+	admitted = 0
+	if _, _, err := OpenSessionInit(message, v.serverKey, v.index, now, admit); !errors.Is(err, ErrAuthentication) || admitted != 1 {
+		t.Fatalf("wrong key: %v admitted=%d", err, admitted)
+	}
+	// No key operation happens, and admit is not asked, for what is wrong
+	// without it: length, version, clock.
+	admitted = 0
+	for name, bad := range map[string][]byte{
+		"short":   v.init[:SessionInitSize-1],
+		"long":    append(append([]byte(nil), v.init...), 0),
+		"version": append([]byte{1}, v.init[1:]...),
+	} {
+		if _, _, err := OpenSessionInit(bad, v.serverKey, v.index, now, admit); err == nil {
+			t.Errorf("%s INIT was accepted", name)
+		}
+	}
+	if _, _, err := OpenSessionInit(v.init, v.serverKey, v.index, now.Add(time.Hour), admit); !errors.Is(err, ErrTimestamp) {
+		t.Fatalf("stale INIT: %v", err)
+	}
+	if admitted != 0 {
+		t.Fatalf("admit was asked %d times for messages that fail before any key operation", admitted)
+	}
+	// A refusal by admit ends the matter: no device lookup, no answer.
+	if _, _, err := OpenSessionInit(v.init, v.serverKey, v.index, now, func() bool { return false }); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("refused by admit: %v", err)
+	}
+	probe, _ := SealProbe(v.credential, v.serverPublic, []byte("p"), now, nil)
+	if _, _, err := OpenProbe(probe, v.serverKey, v.index, func() bool { return false }); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("probe refused by admit: %v", err)
+	}
+	admitted = 0
+	if _, _, err := OpenProbe(probe, v.serverKey, v.index, admit); err != nil || admitted != 1 {
+		t.Fatalf("probe: %v admitted=%d", err, admitted)
+	}
+	// Someone else's static key recovers a different id.
+	other, _ := NewServerKey(seq(0x71, 32))
+	if _, _, err := OpenProbe(probe, other, v.index, nil); !errors.Is(err, ErrUnknownKid) {
+		t.Fatalf("a probe opened under the wrong server key: %v", err)
+	}
+	// The decoy key is a function of the server key and the id.
+	_, _, a := v.serverKey.credentialKeyFor(v.index, [CredentialIDSize]byte{1})
+	_, _, b := v.serverKey.credentialKeyFor(v.index, [CredentialIDSize]byte{2})
+	_, _, c := other.credentialKeyFor(v.index, [CredentialIDSize]byte{1})
+	if a == b || a == c {
+		t.Fatal("decoy keys repeat across ids or server keys")
+	}
+}
+
+func TestServerKeyParsing(t *testing.T) {
+	key, err := GenerateServerKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := key.Public()
+	for name, text := range map[string]string{
+		"hex":       hex.EncodeToString(public[:]),
+		"base64url": base64.RawURLEncoding.EncodeToString(public[:]),
+	} {
+		got, err := ParseServerPublicKey(text)
+		if err != nil || got != public {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	back, err := ParseServerKey(base64.RawURLEncoding.EncodeToString(key.PrivateBytes()))
+	if err != nil || back.Public() != public {
+		t.Fatalf("private key does not round trip: %v", err)
+	}
+	for _, text := range []string{"", "abc", strings.Repeat("0", 64), strings.Repeat("g", 64), base64.URLEncoding.EncodeToString(public[:])} {
+		if _, err := ParseServerPublicKey(text); err == nil {
+			t.Errorf("public key %q was accepted", text)
+		}
+	}
+}
+
+// The cost of a message from a sender that has not authenticated: one X25519
+// operation, plus the same HKDF, HMAC and AEAD work for a known and an unknown
+// device. Run with -bench OpenSessionInit.
+func BenchmarkOpenSessionInit(b *testing.B) {
+	v := newVectorSet(b)
+	now := time.Unix(int64(vectorTimestamp), 0)
+	stranger := v.credential
+	stranger.KID[3] ^= 0xff
+	unknown, _ := BuildSessionInit(stranger, v.serverPublic, vectorParametersArray(), vectorTimestamp, vectorPrivateKey(b, 0x21))
+	wrong := v.credential
+	wrong.Key[0] ^= 0xff
+	wrongKey, _ := BuildSessionInit(wrong, v.serverPublic, vectorParametersArray(), vectorTimestamp, vectorPrivateKey(b, 0x22))
+	for name, message := range map[string][]byte{"known": v.init, "known-wrong-key": wrongKey, "unknown": unknown} {
+		b.Run(name, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				OpenSessionInit(message, v.serverKey, v.index, now, nil)
+			}
+		})
 	}
 }

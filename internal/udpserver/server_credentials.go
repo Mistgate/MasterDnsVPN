@@ -185,3 +185,11 @@ func (s *Server) sessionCredentialID(sessionID uint8) string {
 	}
 	return record.credentialID()
 }
+
+// SetServerKey installs the static key the server opens the device ids of INIT
+// and probes with. Without one every INIT and probe stays unanswered.
+func (s *Server) SetServerKey(key *security.ServerKey) {
+	if s != nil {
+		s.serverKey.Store(key)
+	}
+}

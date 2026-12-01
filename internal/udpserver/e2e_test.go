@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -250,6 +251,8 @@ func runEndToEnd(t *testing.T, lossPct int32, size int) {
 	clientCfg.ProtocolType, clientCfg.ListenIP = "SOCKS5", "127.0.0.1"
 	clientCfg.ListenPort = freeTCPPort(t)
 	clientCfg.Domains = []string{domain}
+	serverPublic := testServerPublic(t)
+	clientCfg.ServerPublicKey = hex.EncodeToString(serverPublic[:])
 	clientCfg.Resolvers = []config.ResolverAddress{{IP: "127.0.0.1", Port: resolverPort}}
 	clientCfg.ResolversFilePath = filepath.Join(t.TempDir(), "resolvers.txt")
 	if err := os.WriteFile(clientCfg.ResolversFilePath, []byte(fmt.Sprintf("127.0.0.1:%d\n", resolverPort)), 0o600); err != nil {

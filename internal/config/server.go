@@ -69,6 +69,7 @@ type ServerConfig struct {
 	Domain                          []string `toml:"DOMAIN"`
 	MinVPNLabelLength               int      `toml:"MIN_VPN_LABEL_LENGTH"`
 	DeviceCredential                string   `toml:"DEVICE_CREDENTIAL"`
+	ServerPrivateKey                string   `toml:"SERVER_PRIVATE_KEY"`
 	LogLevel                        string   `toml:"LOG_LEVEL"`
 	ARQWindowSize                   int      `toml:"ARQ_WINDOW_SIZE"`
 	ARQInitialRTOSeconds            float64  `toml:"ARQ_INITIAL_RTO_SECONDS"`
@@ -155,6 +156,7 @@ func defaultServerConfig() ServerConfig {
 		Domain:                          nil,
 		MinVPNLabelLength:               3,
 		DeviceCredential:                "",
+		ServerPrivateKey:                "",
 		LogLevel:                        "INFO",
 		ARQWindowSize:                   512,
 		ARQInitialRTOSeconds:            1.0,
@@ -438,6 +440,7 @@ func finalizeServerConfig(cfg ServerConfig) (ServerConfig, error) {
 	}
 
 	cfg.DeviceCredential = strings.TrimSpace(cfg.DeviceCredential)
+	cfg.ServerPrivateKey = strings.TrimSpace(cfg.ServerPrivateKey)
 
 	if cfg.LogLevel == "" {
 		cfg.LogLevel = "INFO"

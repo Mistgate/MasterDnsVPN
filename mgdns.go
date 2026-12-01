@@ -13,7 +13,11 @@
 // to a resolver passes through ClientConfig.Control.
 //
 // Every device has its own credential, "<kid>.<key>": kid is 16 hex characters,
-// key is 32 bytes as 64 hex characters or 43 base64url characters.
+// key is 32 bytes as 64 hex characters or 43 base64url characters. The server has
+// a static X25519 key (ServerConfig.PrivateKey, made by GenerateServerKey) and
+// every device is given its public half together with the credential
+// (ClientConfig.ServerPublicKey): a client hides its kid under it, so the kid is
+// never on the wire in the clear.
 package mgdns
 
 // Version names the upstream commit this fork is based on.

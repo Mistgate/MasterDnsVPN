@@ -354,9 +354,14 @@ jobs:
           smoke = Path("dist/smoke")
           smoke.mkdir(parents=True, exist_ok=True)
           val = "0102030405060708." + "0" * 64
+          # Test-only static key pair; the public half goes to the client.
+          server_private = bytes(range(0x60, 0x80)).hex()
+          server_public = "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f"
           for f_name in ["client_config.toml", "server_config.toml"]:
               content = (Path("dist") / f_name).read_text(encoding="utf-8")
               content = re.sub(r'DEVICE_CREDENTIAL\s*=\s*""', f'DEVICE_CREDENTIAL = "{val}"', content)
+              content = re.sub(r'SERVER_PRIVATE_KEY\s*=\s*""', f'SERVER_PRIVATE_KEY = "{server_private}"', content)
+              content = re.sub(r'SERVER_PUBLIC_KEY\s*=\s*""', f'SERVER_PUBLIC_KEY = "{server_public}"', content)
               if "server" in f_name:
                   content = re.sub(r'(?m)^UDP_HOST\s*=.*$', 'UDP_HOST = "127.0.0.1"', content)
                   content = re.sub(r'(?m)^UDP_PORT\s*=.*$', 'UDP_PORT = 15353', content)

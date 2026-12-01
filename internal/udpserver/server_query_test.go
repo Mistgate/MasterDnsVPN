@@ -65,7 +65,7 @@ func sessionFor(t testing.TB, server *Server, credential security.Credential) (*
 	var parameters [security.InitParametersSize]byte
 	binary.BigEndian.PutUint16(parameters[1:3], 100)
 	binary.BigEndian.PutUint16(parameters[3:5], 900)
-	handshake, initMessage, err := security.NewClientHandshake(credential, parameters, time.Now(), rand.Reader)
+	handshake, initMessage, err := security.NewClientHandshake(credential, testServerPublic(t), parameters, time.Now(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func queueDownlink(t testing.TB, server *Server, sessionID uint8, size int) []by
 func TestAcceptIsNoLongerThanTwiceItsInit(t *testing.T) {
 	server, credential := zoneTestServer(t)
 	var parameters [security.InitParametersSize]byte
-	_, initMessage, err := security.NewClientHandshake(credential, parameters, time.Now(), rand.Reader)
+	_, initMessage, err := security.NewClientHandshake(credential, testServerPublic(t), parameters, time.Now(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

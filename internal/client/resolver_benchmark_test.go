@@ -90,7 +90,7 @@ func TestBenchmark_RealNetwork_FastStart(t *testing.T) {
 	cfg.AutoSaveRankedResolvers = false
 
 	codec := clientTestCredential()
-	client := New(cfg, nil, codec)
+	client := newClientForTest(cfg, nil, codec)
 	defer client.Close()
 	if err := client.BuildConnectionMap(); err != nil {
 		t.Fatalf("BuildConnectionMap failed: %v", err)

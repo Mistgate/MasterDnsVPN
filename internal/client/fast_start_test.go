@@ -55,7 +55,7 @@ func createTestFastStartClient(t *testing.T, cfg config.ClientConfig) *Client {
 	t.Helper()
 	cfg.AutoSaveRankedResolvers = false
 	codec := clientTestCredential()
-	client := New(cfg, nil, codec)
+	client := newClientForTest(cfg, nil, codec)
 	if err := client.BuildConnectionMap(); err != nil {
 		t.Fatalf("BuildConnectionMap failed: %v", err)
 	}

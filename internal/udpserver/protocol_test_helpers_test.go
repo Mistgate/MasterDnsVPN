@@ -15,6 +15,23 @@ import (
 
 const testDeviceCredential = "0102030405060708.0000000000000000000000000000000000000000000000000000000000000000"
 
+// testServerPrivateKey is the static key of the test servers.
+const testServerPrivateKey = "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
+
+func testServerKey(t testing.TB) *security.ServerKey {
+	t.Helper()
+	key, err := security.ParseServerKey(testServerPrivateKey)
+	if err != nil {
+		t.Fatalf("ParseServerKey failed: %v", err)
+	}
+	return key
+}
+
+func testServerPublic(t testing.TB) [security.ServerKeySize]byte {
+	t.Helper()
+	return testServerKey(t).Public()
+}
+
 func protocolTestCredential(t testing.TB) security.Credential {
 	t.Helper()
 	credential, err := security.ParseCredential(testDeviceCredential)
@@ -32,13 +49,14 @@ func newProtocolTestServer(t testing.TB, cfg config.ServerConfig, log *logger.Lo
 		t.Fatalf("NewMemoryCredentialIndex failed: %v", err)
 	}
 	server := New(cfg, log)
+	server.SetServerKey(testServerKey(t))
 	server.SetCredentialIndex(index)
 	return server, credential
 }
 
 func makeProtocolTestInit(t testing.TB, credential security.Credential, parameters [security.InitParametersSize]byte) (*security.ClientHandshake, []byte) {
 	t.Helper()
-	handshake, message, err := security.NewClientHandshake(credential, parameters, time.Now(), rand.Reader)
+	handshake, message, err := security.NewClientHandshake(credential, testServerPublic(t), parameters, time.Now(), rand.Reader)
 	if err != nil {
 		t.Fatalf("NewClientHandshake failed: %v", err)
 	}
@@ -48,7 +66,7 @@ func makeProtocolTestInit(t testing.TB, credential security.Credential, paramete
 // callSecureInit runs the INIT handler the way the packet path does: the INIT
 // is authenticated first, the handler only ever sees an authenticated INIT.
 func callSecureInit(s *Server, query []byte, requestName string, message []byte) []byte {
-	credential, init, err := security.OpenSessionInit(message, s.credentialIndex, time.Now())
+	credential, init, err := security.OpenSessionInit(message, s.serverKey.Load(), s.credentialIndex, time.Now(), nil)
 	if err != nil {
 		return nil
 	}

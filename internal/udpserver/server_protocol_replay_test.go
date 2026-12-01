@@ -40,7 +40,7 @@ func tunnelQuery(t *testing.T, wire []byte) []byte {
 func establish(t *testing.T, server *Server, credential security.Credential) (*security.SessionCipher, []byte, []byte) {
 	t.Helper()
 	var parameters [security.InitParametersSize]byte
-	handshake, initMessage, err := security.NewClientHandshake(credential, parameters, time.Now(), rand.Reader)
+	handshake, initMessage, err := security.NewClientHandshake(credential, testServerPublic(t), parameters, time.Now(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestInitCacheOutlivesTheTimestampWindow(t *testing.T) {
 	var parameters [security.InitParametersSize]byte
 	ts := uint32(time.Now().Unix())
 	private := protocolTestPrivateKey(t)
-	initMessage, err := security.BuildSessionInit(credential, parameters, ts, private)
+	initMessage, err := security.BuildSessionInit(credential, testServerPublic(t), parameters, ts, private)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func mtuUpProbeQuery(t *testing.T, credential security.Credential, ts time.Time,
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := security.SealProbe(credential, raw, ts, bytes.NewReader(bytes.Repeat([]byte{random8}, 8)))
+	envelope, err := security.SealProbe(credential, testServerPublic(t), raw, ts, bytes.NewReader(bytes.Repeat([]byte{random8}, 8)))
 	if err != nil {
 		t.Fatal(err)
 	}

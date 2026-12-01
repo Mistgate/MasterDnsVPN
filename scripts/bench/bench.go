@@ -183,6 +183,8 @@ func runOnce(ctx context.Context, direction string, runIndex int) (BenchResult, 
 	serverCfg, _ := filepath.Abs(filepath.Join(runtimeDir, "server_config.toml"))
 	clientCfg, _ := filepath.Abs(filepath.Join(runtimeDir, "client_config.toml"))
 	deviceCredential := "0102030405060708.0000000000000000000000000000000000000000000000000000000000000000"
+	serverPrivateKey := "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
+	serverPublicKey := "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f"
 
 	os.WriteFile(serverCfg, []byte(fmt.Sprintf(`
 	PROTOCOL_TYPE = "TCP"
@@ -191,6 +193,7 @@ func runOnce(ctx context.Context, direction string, runIndex int) (BenchResult, 
 	DOMAIN = ["a.example.com"]
 	MIN_VPN_LABEL_LENGTH = 1
 	DEVICE_CREDENTIAL = "%s"
+	SERVER_PRIVATE_KEY = "%s"
 	FORWARD_IP = "127.0.0.1"
 	FORWARD_PORT = %d
 	MAX_PACKETS_PER_BATCH = 5
@@ -223,7 +226,7 @@ func runOnce(ctx context.Context, direction string, runIndex int) (BenchResult, 
 	ARQ_DATA_NACK_REPEAT_SECONDS = 0.8
 	ARQ_TERMINAL_DRAIN_TIMEOUT_SECONDS = 120.0
 	ARQ_TERMINAL_ACK_WAIT_TIMEOUT_SECONDS = 90.0
-	`, *serverPort, deviceCredential, targetPort)), 0644)
+	`, *serverPort, deviceCredential, serverPrivateKey, targetPort)), 0644)
 
 	// 3. Start Server
 	absServerBin, _ := filepath.Abs(filepath.Join(binDir, "server.exe"))
@@ -252,6 +255,7 @@ func runOnce(ctx context.Context, direction string, runIndex int) (BenchResult, 
 	LISTEN_PORT = %d
 	DOMAINS = ["a.example.com"]
 	DEVICE_CREDENTIAL = "%s"
+	SERVER_PUBLIC_KEY = "%s"
 	RESOLVER_BALANCING_STRATEGY = 1
 	PACKET_DUPLICATION_COUNT = 1
 	SETUP_PACKET_DUPLICATION_COUNT = 1
@@ -298,7 +302,7 @@ func runOnce(ctx context.Context, direction string, runIndex int) (BenchResult, 
 	ARQ_MAX_CONTROL_RETRIES = 300
 	ARQ_DATA_NACK_INITIAL_DELAY_SECONDS = 0.35
 	ARQ_DATA_NACK_REPEAT_SECONDS = 0.8
-	`, *clientPort, deviceCredential)), 0644)
+	`, *clientPort, deviceCredential, serverPublicKey)), 0644)
 
 	absClientBin, _ := filepath.Abs(filepath.Join(binDir, "client.exe"))
 	clientCmd := exec.Command(absClientBin, "--config", clientCfg)

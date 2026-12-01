@@ -42,6 +42,8 @@ type Server struct {
 	cfg                     config.ServerConfig
 	log                     *logger.Logger
 	credentialIndex         *security.AtomicCredentialIndex
+	serverKey               atomic.Pointer[security.ServerKey]
+	handshakes              *handshakeBudget
 	protocolMu              sync.Mutex
 	initCache               map[initCacheKey]cachedInit
 	probeLimiter            *security.ProbeLimiter
@@ -120,6 +122,7 @@ func New(cfg config.ServerConfig, log *logger.Logger) *Server {
 		cfg:                    cfg,
 		log:                    log,
 		credentialIndex:        security.NewAtomicCredentialIndex(nil),
+		handshakes:             newHandshakeBudget(handshakesPerSecond, handshakesPerNetworkPerSecond),
 		initCache:              make(map[initCacheKey]cachedInit),
 		probeLimiter:           security.NewProbeLimiter(),
 		domainMatcher:          domainMatcher.New(cfg.Domain, cfg.MinVPNLabelLength),

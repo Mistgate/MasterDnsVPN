@@ -42,11 +42,11 @@ func TestAuthenticatedMTUDownProbeBuildsEncryptedPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractVPNResponsePayload returned error: %v", err)
 	}
-	probe, err := security.OpenProbeWithCredential(envelope, credential)
+	plain, err := security.OpenProbeAnswer(envelope, credential)
 	if err != nil {
-		t.Fatalf("OpenProbeWithCredential returned error: %v", err)
+		t.Fatalf("OpenProbeAnswer returned error: %v", err)
 	}
-	packet, err := VpnProto.Parse(probe.Payload)
+	packet, err := VpnProto.Parse(plain)
 	if err != nil {
 		t.Fatalf("ParseInflated returned error: %v", err)
 	}

@@ -370,7 +370,7 @@ func (c *Client) buildSessionInitPayload() ([]byte, bool, [4]byte, error) {
 	copy(payload[5:9], verifyCode[:])
 	var parameters [security.InitParametersSize]byte
 	copy(parameters[:], payload)
-	handshake, message, err := security.NewClientHandshake(c.credential, parameters, time.Now(), nil)
+	handshake, message, err := security.NewClientHandshake(c.credential, c.serverPublic, parameters, time.Now(), nil)
 	if err != nil {
 		return nil, false, verifyCode, err
 	}

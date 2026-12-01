@@ -75,7 +75,7 @@ func startAcceptanceResolver(t *testing.T, server string, delay time.Duration, d
 				decision := matcher.Match(parsed)
 				if decision.Action == domainmatcher.ActionProcess {
 					wire, err := baseCodec.DecodeString(decision.Labels)
-					_, probe, openErr := security.OpenProbe(wire, index)
+					_, probe, openErr := security.OpenProbe(wire, clientTestServerKey(), index, nil)
 					packet, parseErr := vpnproto.Parse(probe.Payload)
 					if err == nil && openErr == nil && parseErr == nil && (packet.PacketType == enums.PACKET_MTU_UP_REQ || packet.PacketType == enums.PACKET_MTU_DOWN_REQ) {
 						r.mu.Lock()
@@ -106,7 +106,8 @@ func startAcceptanceResolver(t *testing.T, server string, delay time.Duration, d
 
 func newAcceptanceClient(t *testing.T, cfg config.ClientConfig) *Client {
 	t.Helper()
-	c := New(cfg, logger.New("acceptance-client", "error"), clientTestCredential())
+	cfg.ServerPublicKey = clientTestServerPublicString()
+	c := newClientForTest(cfg, logger.New("acceptance-client", "error"), clientTestCredential())
 	t.Cleanup(c.Close)
 	if err := c.BuildConnectionMap(); err != nil {
 		t.Fatal(err)

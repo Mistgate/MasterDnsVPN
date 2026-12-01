@@ -9,6 +9,7 @@ A fork of [MasterDnsVPN](https://github.com/masterking32/MasterDnsVPN) (a VPN tu
 - **One credential per device.** Each device has an 8-byte `kid` and a 32-byte key. The server looks the device up by `kid` in an index that the embedding application can replace atomically; closing the sessions of one device does not touch another. Upstream has a single key shared by every client.
 - **Authenticated encryption in both directions.** Every session frame is ChaCha20-Poly1305; nothing of the tunnel except the session id and a frame counter is readable on the wire.
 - **Session setup with fresh keys.** A timestamped INIT under the device key carries an ephemeral X25519 key, the answer carries the server's, and per-direction keys are derived with HKDF-SHA256. Recording the traffic and later stealing the device key does not reveal past sessions.
+- **The device id is not on the wire.** INIT and probes carry it masked with a pad derived from an X25519 exchange with the server's static key, whose public half every device is given with its credential. The masked id differs in every message, so an observer cannot link the sessions of one device; only the server can open it, and it spends one X25519 operation per message, metered by a budget, before anything has authenticated.
 - **Replay protection.** A 32-bit frame counter doubles as the AEAD nonce; each side keeps a 2048-frame replay window. A replayed frame gets an empty answer. A replayed INIT gets the identical cached answer and no second session.
 - **One cipher.** The other cipher modes, the shared key file, the session cookie, the header checksum and the compression (zstd, lz4, zlib, with their dependencies) are removed.
 - **Pre-session MTU probes are authenticated** with the device key, are accepted once, only while fresh, and are limited to 60 per minute per device.
@@ -33,6 +34,7 @@ server, _ := mgdns.NewServer(mgdns.ServerConfig{
 	NSName:     "ns-k3x9ab.t.example.com",
 	NSAddress:  netip.MustParseAddr("192.0.2.10"),
 	CheckKey:   key,
+	PrivateKey: serverKey, // mgdns.GenerateServerKey(); its public half goes to every device
 	Dial:       func(ctx context.Context, credentialID, network, address string) (net.Conn, error) { ... },
 	ResolveDNS: func(ctx context.Context, credentialID string, query []byte) ([]byte, error) { ... },
 })
@@ -48,6 +50,7 @@ server.Sessions()                // credential, resolver address, age, counters
 client, _ := mgdns.NewClient(mgdns.ClientConfig{
 	Domains:     []string{"k3x9ab.t.example.com"},
 	Credential:  "<kid>.<key>",
+	ServerPublicKey: "<43 base64url characters>", // issued with the credential
 	Resolvers:   []netip.AddrPort{...}, // numbers; subnets are not expanded
 	Control:     func(network, address string, c syscall.RawConn) error { ... }, // every resolver socket
 	LoadRanking: ..., SaveRanking: ...,
@@ -61,7 +64,7 @@ There is no UDP through the tunnel: only TCP streams and DNS queries.
 
 ## Standalone use
 
-`cmd/server` and `cmd/client` still run on their own for testing. Each reads one credential, `DEVICE_CREDENTIAL = "<16 hex kid>.<key>"`, where the key is 64 hex characters or 43 base64url characters without padding, from its config (or the `-device-credential` flag). The server also answers over TCP on the same address and port (`TCP_ENABLED`). Applications that embed the server supply the whole credential set through the credential index instead.
+`cmd/server` and `cmd/client` still run on their own for testing. Each reads one credential, `DEVICE_CREDENTIAL = "<16 hex kid>.<key>"`, where the key is 64 hex characters or 43 base64url characters without padding, from its config (or the `-device-credential` flag). The server also needs its static key, `SERVER_PRIVATE_KEY` (`server -gen-server-key` makes a pair and prints both halves), and the client the public half, `SERVER_PUBLIC_KEY`. The server also answers over TCP on the same address and port (`TCP_ENABLED`). Applications that embed the server supply the whole credential set through the credential index instead.
 
 ## Seeing the changes
 

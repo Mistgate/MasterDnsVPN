@@ -41,6 +41,7 @@ func main() {
 	flag.StringVar(logPath, "l", "", "Alias for -log")
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 	flag.BoolVar(versionFlag, "v", false, "Alias for -version")
+	genServerKeyFlag := flag.Bool("gen-server-key", false, "Print a new SERVER_PRIVATE_KEY and the SERVER_PUBLIC_KEY for the devices, then exit")
 	nowaitFlag := flag.Bool("nowait", false, "Do not wait for input on exit (useful for scripting)")
 	configFlags, err := config.NewServerConfigFlagBinder(flag.CommandLine)
 	if err != nil {
@@ -51,6 +52,16 @@ func main() {
 
 	if *versionFlag {
 		fmt.Printf("MasterDnsVPN Server Version: %s\n", version.GetVersion())
+		return
+	}
+
+	if *genServerKeyFlag {
+		private, public, err := mgdns.GenerateServerKey()
+		if err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "Key generation failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("SERVER_PRIVATE_KEY = %q   # server_config.toml, keep it secret\nSERVER_PUBLIC_KEY  = %q   # client_config.toml, next to the device credential\n", private, public)
 		return
 	}
 
@@ -121,6 +132,13 @@ func main() {
 		os.Exit(1)
 	}
 	srv := mgdns.NewServerFromConfig(cfg, log)
+	if err := srv.SetServerKey(cfg.ServerPrivateKey); err != nil {
+		log.Errorf("❌ <red>Server Key Setup Failed</red> <magenta>|</magenta> <cyan>SERVER_PRIVATE_KEY must be 64 hex or 43 base64url characters (run with -gen-server-key to make one)</cyan>")
+		if !*nowaitFlag {
+			waitForExitInput()
+		}
+		os.Exit(1)
+	}
 	srv.SetCredentialIndex(index)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

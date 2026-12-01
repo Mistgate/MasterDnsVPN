@@ -737,16 +737,31 @@ echo
 if [[ ! "${DEVICE_CREDENTIAL:-}" =~ ^[[:xdigit:]]{16}\.[[:xdigit:]]{64}$ ]]; then
   log_error "A valid device credential is required in kid.key form."
 fi
+log_info "Enter the static private key of this server (43 base64url or 64 hex characters), or leave it empty to make one."
+read -r -s -p ">>> Server private key: " SERVER_PRIVATE_KEY </dev/tty || true
+echo
+if [[ -z "${SERVER_PRIVATE_KEY:-}" ]]; then
+  GENERATED_KEYS="$("./$EXECUTABLE" -gen-server-key)" || log_error "Could not make a server key."
+  SERVER_PRIVATE_KEY="$(sed -n 's/^SERVER_PRIVATE_KEY *= *"\([^"]*\)".*/\1/p' <<<"$GENERATED_KEYS")"
+  log_info "Give this public key to every device with its credential (SERVER_PUBLIC_KEY):"
+  sed -n 's/^SERVER_PUBLIC_KEY *= *"\([^"]*\)".*/\1/p' <<<"$GENERATED_KEYS"
+  unset GENERATED_KEYS
+fi
+if [[ ! "${SERVER_PRIVATE_KEY:-}" =~ ^([[:xdigit:]]{64}|[A-Za-z0-9_-]{43})$ ]]; then
+  log_error "A valid server private key is required."
+fi
 tmp_config=$(mktemp)
 while IFS= read -r line; do
   if [[ "$line" =~ ^DEVICE_CREDENTIAL[[:space:]]*= ]]; then
     printf 'DEVICE_CREDENTIAL = "%s"\n' "$DEVICE_CREDENTIAL"
+  elif [[ "$line" =~ ^SERVER_PRIVATE_KEY[[:space:]]*= ]]; then
+    printf 'SERVER_PRIVATE_KEY = "%s"\n' "$SERVER_PRIVATE_KEY"
   else
     printf '%s\n' "$line"
   fi
 done < server_config.toml > "$tmp_config"
 mv -f "$tmp_config" server_config.toml
-unset DEVICE_CREDENTIAL
+unset DEVICE_CREDENTIAL SERVER_PRIVATE_KEY
 EXECUTABLE_ARGS="-nowait"
 
 log_header "Installing System Service"

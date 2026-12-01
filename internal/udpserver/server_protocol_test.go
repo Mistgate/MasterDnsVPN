@@ -32,7 +32,7 @@ func buildSessionInitQuestionWithParameters(
 	version ...byte,
 ) []byte {
 	t.Helper()
-	initMessage, err := security.BuildSessionInit(credential, parameters, timestamp, private)
+	initMessage, err := security.BuildSessionInit(credential, testServerPublic(t), parameters, timestamp, private)
 	if err != nil {
 		t.Fatalf("BuildSessionInit failed: %v", err)
 	}
@@ -89,7 +89,8 @@ func TestInvalidCredentialAndStaleInitGetNoAmplifyingAnswer(t *testing.T) {
 		{name: "wrong key", credential: wrongKey, timestamp: now},
 		{name: "unknown kid", credential: unknownKid, timestamp: now},
 		{name: "stale timestamp", credential: credential, timestamp: now - 121},
-		{name: "unsupported version", credential: credential, timestamp: now, version: 2},
+		{name: "version 1 (device id in the clear)", credential: credential, timestamp: now, version: 1},
+		{name: "unsupported version", credential: credential, timestamp: now, version: 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,7 +118,12 @@ func TestReplayedSessionFrameGetsSmallNoDataAnswer(t *testing.T) {
 	server, credential := newProtocolTestServer(t, cfg, nil)
 
 	var parameters [security.InitParametersSize]byte
-	handshake, initMessage, err := security.NewClientHandshake(credential, parameters, time.Now(), rand.Reader)
+	// Session ids are handed out in order; the frame of session 2 starts with
+	// the version byte, like an INIT does. Session 1 is made first.
+	if first := server.HandlePacket(buildSessionInitQuestion(t, credential, uint32(time.Now().Unix()))); len(first) == 0 {
+		t.Fatal("expected the first INIT to receive an ACCEPT")
+	}
+	handshake, initMessage, err := security.NewClientHandshake(credential, testServerPublic(t), parameters, time.Now(), rand.Reader)
 	if err != nil {
 		t.Fatalf("NewClientHandshake failed: %v", err)
 	}
@@ -185,26 +191,28 @@ func TestReplayedSessionFrameGetsSmallNoDataAnswer(t *testing.T) {
 	}
 }
 
-func TestAuthenticatedProbeCanShareInitLengthAndVersionByte(t *testing.T) {
+// An INIT is told from a probe by its length alone: no probe is as short as an
+// INIT (the shortest has a payload byte), so a message costs at most one X25519
+// operation, and a probe still works whatever its first bytes are.
+func TestProbeIsNeverTakenForAnInitByLength(t *testing.T) {
 	cfg := config.DefaultServerConfig()
 	cfg.Domain = []string{"example.com"}
 	cfg.MinVPNLabelLength = 3
 	server, credential := newProtocolTestServer(t, cfg, nil)
 
-	probePlainSize := security.SessionInitSize - security.ProbeHeaderSize - 16
-	probePayload := make([]byte, probePlainSize-VpnProto.HeaderRawSize(Enums.PACKET_MTU_UP_REQ))
+	probePayload := make([]byte, 20)
 	probePayload[0] = mtuProbeModeRaw
 	binary.BigEndian.PutUint32(probePayload[1:mtuProbeUpMinSize], 0x01020304)
 	probeRaw, err := VpnProto.BuildRaw(VpnProto.BuildOptions{PacketType: Enums.PACKET_MTU_UP_REQ, Payload: probePayload})
 	if err != nil {
 		t.Fatalf("BuildRaw MTU_UP_REQ failed: %v", err)
 	}
-	envelope, err := security.SealProbe(credential, probeRaw, time.Now(), bytes.NewReader([]byte("nonce-08")))
+	envelope, err := security.SealProbe(credential, testServerPublic(t), probeRaw, time.Now(), bytes.NewReader([]byte("nonce-08")))
 	if err != nil {
 		t.Fatalf("SealProbe failed: %v", err)
 	}
-	if len(envelope) != security.SessionInitSize || envelope[0] != security.ProtocolVersion {
-		t.Fatalf("expected probe/INIT discriminator collision: probe=%d init=%d version=%d", len(envelope), security.SessionInitSize, envelope[0])
+	if len(envelope) <= security.SessionInitSize || envelope[0] != security.ProtocolVersion {
+		t.Fatalf("probe=%d init=%d version=%d", len(envelope), security.SessionInitSize, envelope[0])
 	}
 	query, err := DnsParser.BuildTunnelTXTQuestionPacket("example.com", baseCodec.EncodeToBytes(envelope), Enums.DNS_RECORD_TYPE_TXT, 4096)
 	if err != nil {
@@ -215,13 +223,32 @@ func TestAuthenticatedProbeCanShareInitLengthAndVersionByte(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected authenticated MTU probe response: %v", err)
 	}
-	probe, err := security.OpenProbeWithCredential(wire, credential)
+	plain, err := security.OpenProbeAnswer(wire, credential)
 	if err != nil {
-		t.Fatalf("OpenProbeWithCredential failed: %v", err)
+		t.Fatalf("OpenProbeAnswer failed: %v", err)
 	}
-	packet, err := VpnProto.Parse(probe.Payload)
+	packet, err := VpnProto.Parse(plain)
 	if err != nil || packet.PacketType != Enums.PACKET_MTU_UP_RES {
 		t.Fatalf("expected MTU_UP_RES, got packet=%+v err=%v", packet, err)
+	}
+
+	// A properly sealed probe with an empty payload is exactly INIT-sized: it is
+	// read as an INIT, does not authenticate as one, and gets no answer.
+	empty, err := security.SealProbe(credential, testServerPublic(t), nil, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty) != security.SessionInitSize {
+		t.Fatalf("empty probe is %d bytes, INIT is %d", len(empty), security.SessionInitSize)
+	}
+	query, err = DnsParser.BuildTunnelTXTQuestionPacket("example.com", baseCodec.EncodeToBytes(empty), Enums.DNS_RECORD_TYPE_TXT, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer := server.HandlePacket(query); len(answer) != 0 {
+		if _, err := DnsParser.ExtractVPNResponsePayload(answer, false); err == nil {
+			t.Fatal("an INIT-sized message got tunnel data")
+		}
 	}
 }
 

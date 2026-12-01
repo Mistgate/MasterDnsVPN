@@ -21,6 +21,11 @@ DOMAINS = ["v.domain.com"]
 # Device credential in 16-hex-kid.64-hex-PSK format.
 DEVICE_CREDENTIAL = ""
 
+# Public key of the server, issued together with the credential: 43 base64url
+# characters without padding, or 64 hex characters. The client hides its device
+# id under it, so nobody on the path can tell which device is connecting.
+SERVER_PUBLIC_KEY = ""
+
 # ------------------------------------------------------------------------------
 # 2) Local Proxy Listener
 # What this section does:

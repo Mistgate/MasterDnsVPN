@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/hex"
 	"testing"
 	"time"
 
@@ -11,6 +12,25 @@ import (
 )
 
 const testDeviceCredential = "0102030405060708.0000000000000000000000000000000000000000000000000000000000000000"
+
+// testServerPrivateKey is the static key of every test server; its public half is
+// what the test clients are configured with.
+const testServerPrivateKey = "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f"
+
+func clientTestServerKey() *security.ServerKey {
+	key, err := security.ParseServerKey(testServerPrivateKey)
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
+
+func clientTestServerPublic() [security.ServerKeySize]byte { return clientTestServerKey().Public() }
+
+func clientTestServerPublicString() string {
+	public := clientTestServerPublic()
+	return hex.EncodeToString(public[:])
+}
 
 func clientTestCredential() security.Credential {
 	credential, err := security.ParseCredential(testDeviceCredential)
@@ -26,12 +46,14 @@ func clientTestUDPServer(cfg config.ServerConfig, log *logger.Logger) *udpserver
 		panic(err)
 	}
 	server := udpserver.New(cfg, log)
+	server.SetServerKey(clientTestServerKey())
 	server.SetCredentialIndex(index)
 	return server
 }
 
 func buildTestClientWithResolvers(cfg config.ClientConfig, keys ...string) *Client {
 	cfg.AutoSaveRankedResolvers = false
+	cfg.ServerPublicKey = clientTestServerPublicString()
 	c := New(cfg, nil, clientTestCredential())
 	c.active_streams = make(map[uint16]*Stream_client)
 
@@ -73,4 +95,14 @@ func waitForResolverHealthCondition(t *testing.T, timeout time.Duration, cond fu
 		return
 	}
 	t.Fatal(message)
+}
+
+// newClientForTest is New with the test server's public key filled in when the
+// configuration has none, so that a client built from a bare configuration can
+// handshake with clientTestUDPServer.
+func newClientForTest(cfg config.ClientConfig, log *logger.Logger, credential security.Credential) *Client {
+	if cfg.ServerPublicKey == "" {
+		cfg.ServerPublicKey = clientTestServerPublicString()
+	}
+	return New(cfg, log, credential)
 }

@@ -33,6 +33,10 @@ type ClientConfig struct {
 	Domains []string
 	// Credential is "<kid>.<key>", see ParseCredential.
 	Credential string
+	// ServerPublicKey is the public half of the server's static key, 43
+	// base64url characters without padding (or 64 hex), issued together with
+	// the credential. The client hides its device id under it.
+	ServerPublicKey string
 	// Resolvers are the resolvers the tunnel queries, as numbers: the client
 	// does not resolve names and does not expand subnets. Best first, when the
 	// order is known.
@@ -100,6 +104,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if _, err := security.ParseCredential(cfg.Credential); err != nil {
 		return nil, errors.New("the credential is invalid")
 	}
+	if _, err := security.ParseServerPublicKey(cfg.ServerPublicKey); err != nil {
+		return nil, errors.New("the server public key is invalid")
+	}
 	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = 5 * time.Minute
 	}
@@ -128,6 +135,7 @@ func (c *Client) internalConfig() (config.ClientConfig, error) {
 	internal.ProtocolType = "SOCKS5"
 	internal.Domains = append([]string(nil), c.cfg.Domains...)
 	internal.DeviceCredential = c.cfg.Credential
+	internal.ServerPublicKey = c.cfg.ServerPublicKey
 	internal.Resolvers = c.orderedResolvers()
 	internal.Control = c.cfg.Control
 	internal.LocalDNSEnabled = false

@@ -183,6 +183,12 @@ ZONE_CHECK_KEY = ""
 # Device credential in 16-hex-kid.64-hex-PSK format.
 DEVICE_CREDENTIAL = ""
 
+# Static private key of this server: 43 base64url characters without padding,
+# or 64 hex characters. Make one with "server -gen-server-key"; the command also
+# prints the SERVER_PUBLIC_KEY that goes into every client configuration.
+# Keep it secret; the server does not start without it.
+SERVER_PRIVATE_KEY = ""
+
 # ------------------------------------------------------------------------------
 # 8) ARQ, Packing, and Setup-Control TTLs
 # What this section does:

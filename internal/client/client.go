@@ -73,6 +73,7 @@ type Client struct {
 	// Session States
 	sessionID        uint8
 	credential       security.Credential
+	serverPublic     [security.ServerKeySize]byte
 	sessionHandshake *security.ClientHandshake
 	sessionCipher    *security.SessionCipher
 	responseMode     uint8
@@ -240,6 +241,9 @@ func BootstrapLoadedConfig(cfg config.ClientConfig, logPath string) (*Client, er
 	if err != nil {
 		return nil, fmt.Errorf("client device credential is invalid: %w", err)
 	}
+	if _, err := security.ParseServerPublicKey(cfg.ServerPublicKey); err != nil {
+		return nil, fmt.Errorf("client server public key is invalid: %w", err)
+	}
 
 	c := New(cfg, log, credential)
 	if err := c.BuildConnectionMap(); err != nil {
@@ -257,6 +261,10 @@ func New(cfg config.ClientConfig, log *logger.Logger, credential security.Creden
 		responseMode = mtuProbeBase64Reply
 	}
 
+	// An unparsable key stays zero; BootstrapLoadedConfig and the facade reject
+	// it before the client is built, and a zero key fails every handshake.
+	serverPublic, _ := security.ParseServerPublicKey(cfg.ServerPublicKey)
+
 	pool := NewResolverPool(cfg.MaxActiveResolvers, log)
 	balancer := NewBalancer(cfg.ResolverBalancingStrategy, log, pool)
 
@@ -264,6 +272,7 @@ func New(cfg config.ClientConfig, log *logger.Logger, credential security.Creden
 		cfg:               cfg,
 		log:               log,
 		credential:        credential,
+		serverPublic:      serverPublic,
 		balancer:          balancer,
 		pool:              pool,
 		bgLimiter:         NewBackgroundQueryLimiter(15.0, 15),

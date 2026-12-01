@@ -11,6 +11,7 @@ import (
 
 	"masterdnsvpn-go/internal/config"
 	"masterdnsvpn-go/internal/logger"
+	"masterdnsvpn-go/internal/security"
 	"masterdnsvpn-go/internal/udpserver"
 )
 
@@ -45,6 +46,10 @@ type ServerConfig struct {
 	CheckKey []byte
 	// MinLabelLength is the shortest tunnel name that is processed (3).
 	MinLabelLength int
+	// PrivateKey is the static X25519 key of this server, 64 hex or 43
+	// base64url characters (see GenerateServerKey); required. Its public half
+	// goes to every device with its credential. SetServerKey replaces it.
+	PrivateKey string
 
 	// MaxSessions is the number of sessions the server holds, at most 255 (64).
 	MaxSessions int
@@ -122,6 +127,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	internal.LogLevel = level
 	internal.TCPEnabled = false
+	serverKey, err := security.ParseServerKey(cfg.PrivateKey)
+	if err != nil {
+		return nil, errors.New("a valid server private key is required")
+	}
 	finalized, err := config.FinalizeServerConfig(internal)
 	if err != nil {
 		return nil, err
@@ -131,6 +140,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	server := &Server{inner: udpserver.New(finalized, logger.NewWithWriter("mgdns server", level, cfg.LogWriter))}
 	server.inner.SetHooks(udpserver.Hooks{Dial: cfg.Dial, ResolveDNS: cfg.ResolveDNS})
+	server.inner.SetServerKey(serverKey)
 	return server, nil
 }
 
@@ -175,6 +185,17 @@ func (s *Server) SetCredentialIndex(index *CredentialIndex) {
 		return
 	}
 	s.inner.SetCredentialIndex(index.inner)
+}
+
+// SetServerKey replaces the static private key (64 hex or 43 base64url
+// characters). Devices that hold the old public key are not answered any more.
+func (s *Server) SetServerKey(private string) error {
+	key, err := security.ParseServerKey(private)
+	if err != nil {
+		return errors.New("the server private key is invalid")
+	}
+	s.inner.SetServerKey(key)
+	return nil
 }
 
 // CloseCredential closes every session of the credential at once: its next

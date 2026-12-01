@@ -44,7 +44,7 @@ func TestUnauthenticatedAnswersAreNeverLongerThanTheQuery(t *testing.T) {
 		t.Fatal("setup: the first copy of the frame must be answered")
 	}
 	var parameters [security.InitParametersSize]byte
-	_, initMessage, err := security.NewClientHandshake(credential, parameters, time.Now(), rand.Reader)
+	_, initMessage, err := security.NewClientHandshake(credential, testServerPublic(t), parameters, time.Now(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestUnauthenticatedAnswersAreNeverLongerThanTheQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probe, err := security.SealProbe(credential, rawProbe, time.Now(), nil)
+	probe, err := security.SealProbe(credential, testServerPublic(t), rawProbe, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,18 +71,18 @@ func TestUnauthenticatedAnswersAreNeverLongerThanTheQuery(t *testing.T) {
 	// A probe sealed with a key the server does not know.
 	other := credential
 	other.Key[0] ^= 0xFF
-	forgedProbe, err := security.SealProbe(other, rawProbe, time.Now(), nil)
+	forgedProbe, err := security.SealProbe(other, testServerPublic(t), rawProbe, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var unknownKID security.Credential
 	copy(unknownKID.KID[:], []byte{9, 9, 9, 9, 9, 9, 9, 9})
 	unknownKID.ID = "0909090909090909"
-	unknownProbe, err := security.SealProbe(unknownKID, rawProbe, time.Now(), nil)
+	unknownProbe, err := security.SealProbe(unknownKID, testServerPublic(t), rawProbe, time.Now(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	staleProbe, err := security.SealProbe(credential, rawProbe, time.Now().Add(-10*time.Minute), nil)
+	staleProbe, err := security.SealProbe(credential, testServerPublic(t), rawProbe, time.Now().Add(-10*time.Minute), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

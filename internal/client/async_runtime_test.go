@@ -40,7 +40,7 @@ func createTestClient(t *testing.T) *Client {
 	log := logger.New("TestLogger", "debug")
 	codec := clientTestCredential()
 
-	return New(cfg, log, codec)
+	return newClientForTest(cfg, log, codec)
 }
 
 type duplicateTestEnqueuer struct{}
@@ -50,7 +50,7 @@ func (duplicateTestEnqueuer) PushTXPacket(int, uint8, uint16, uint8, uint8, time
 }
 
 func TestDuplicatedOutboundPacketsUseFreshCountersAndARQDeliversOnce(t *testing.T) {
-	c := New(config.DefaultClientConfig(), logger.New("duplication-test", "error"), clientTestCredential())
+	c := newClientForTest(config.DefaultClientConfig(), logger.New("duplication-test", "error"), clientTestCredential())
 	var clientToServer, serverToClient [security.CredentialKeySize]byte
 	for i := range clientToServer {
 		clientToServer[i] = byte(i + 1)

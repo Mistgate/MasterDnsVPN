@@ -55,6 +55,7 @@ type ClientConfig struct {
 	FDControlUnixSocket                   string            `toml:"FD_CONTROL_UNIX_SOCKET"`
 	BaseEncodeData                        bool              `toml:"BASE_ENCODE_DATA"`
 	DeviceCredential                      string            `toml:"DEVICE_CREDENTIAL"`
+	ServerPublicKey                       string            `toml:"SERVER_PUBLIC_KEY"`
 	MinUploadMTU                          int               `toml:"MIN_UPLOAD_MTU"`
 	MinDownloadMTU                        int               `toml:"MIN_DOWNLOAD_MTU"`
 	MaxUploadMTU                          int               `toml:"MAX_UPLOAD_MTU"`
@@ -183,6 +184,7 @@ func defaultClientConfig() ClientConfig {
 		FDControlUnixSocket:                   "",
 		BaseEncodeData:                        false,
 		DeviceCredential:                      "",
+		ServerPublicKey:                       "",
 		MinUploadMTU:                          38,
 		MinDownloadMTU:                        100,
 		MaxUploadMTU:                          150,
@@ -504,6 +506,7 @@ func finalizeClientConfig(cfg ClientConfig) (ClientConfig, error) {
 	cfg.MTUReactiveAddedServerLogFormat = strings.TrimSpace(cfg.MTUReactiveAddedServerLogFormat)
 
 	cfg.DeviceCredential = strings.TrimSpace(cfg.DeviceCredential)
+	cfg.ServerPublicKey = strings.TrimSpace(cfg.ServerPublicKey)
 
 	cfg.Domains = normalizeClientDomains(cfg.Domains)
 	if len(cfg.Domains) == 0 {
