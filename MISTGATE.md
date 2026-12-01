@@ -120,7 +120,7 @@ A pre-session probe is answered once; when the answer is too long for UDP it is 
 
 - The server never answers an INIT that is unknown, stale, wrongly keyed or malformed, nor a replayed INIT whose cached ACCEPT has been dropped. Frames for unknown sessions and replayed frames get an ordinary empty DNS answer (no data).
 - The server has no key to sign a "session lost" message with, so the client treats 90 seconds without any authenticated downlink frame as a lost session and starts a new one (`LivenessTimeout` in the library). A kicked device therefore needs up to 90 seconds to notice. The old unauthenticated ERROR_DROP and SESSION_BUSY answers are no longer sent.
-- A pre-session probe is answered once, only while fresh, at most 60 times a minute per device (the limiter is keyed by the unmasked `kid`, which only the server sees).
+- A pre-session probe is answered once, only while fresh, at most 60 times a minute per device (the limiter is keyed by the unmasked `kid`, which only the server sees, so a device has one entry although its wire id changes with every message). The limiter holds the nonces of the probes it admitted until their timestamps leave the 120 second window; an entry with none and a finished minute is dropped (a sweep once a minute and whenever the table is full), and `SetCredentialIndex` drops at once the entries of credentials that are no longer in the index. The table holds at most 4096 devices that probed within the last few minutes (`TestProbeLimiterForgetsIdleDevices` rotates 12288); a 4097th device in that window waits, because forgetting an entry that is still inside its window would let a captured probe be answered again. A credential removed and re-added within that window starts without the memory of its earlier probes.
 - The upload MTU found by probing is the payload a session frame can carry in the same name: the probe is shortened by the difference between the probe envelope and the frame overhead (`uploadProbeSlack`).
 
 ## Limits (defaults)
@@ -198,7 +198,7 @@ Client (`mgdns.NewClient(ClientConfig)`): no TOML, no file, no listener (no SOCK
 | `mgdns.go`, `server.go`, `client.go`, `credential.go` | The public facade; `ServerConfig.PrivateKey`, `Server.SetServerKey`, `ClientConfig.ServerPublicKey`, `GenerateServerKey`, `ServerPublicKey`. |
 | `README.MD`; `README_ES/FA/IT/RU/ZH.MD` removed | Describe this fork; the translations described upstream. |
 | `MISTGATE.md` | This file. |
-| `internal/security/protocol.go` | Credentials and the atomic credential index, the server static key and the masked device id, INIT/ACCEPT, key schedule, directional frame AEAD, replay window, probes, probe answers and probe limiter. Protocol version 2. |
+| `internal/security/protocol.go` | Credentials and the atomic credential index, the server static key and the masked device id, INIT/ACCEPT, key schedule, directional frame AEAD, replay window, probes, probe answers and probe limiter (with eviction of idle entries). Protocol version 2. |
 | `internal/security/codec.go`, `encryption_key.go` (removed) | Cipher methods 0-5 and the shared `ENCRYPTION_KEY` / `encrypt_key.txt`. |
 | `internal/compression` (removed), `internal/vpnproto/payload.go` (removed) | Compression. |
 | `internal/vpnproto/builder.go`, `parser.go` | The inner packet has no session id, cookie, header check or compression byte; no codec in the parser. |

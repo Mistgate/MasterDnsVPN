@@ -9,6 +9,7 @@ import (
 	"masterdnsvpn-go/internal/config"
 	Enums "masterdnsvpn-go/internal/enums"
 	"masterdnsvpn-go/internal/security"
+	VpnProto "masterdnsvpn-go/internal/vpnproto"
 )
 
 func testCredential(t testing.TB, kid byte) security.Credential {
@@ -202,5 +203,41 @@ func TestPreSessionProbesAreRefusedForARemovedCredential(t *testing.T) {
 	response := server.HandleQuery(resolverA, tunnelQueryEDNS(t, initMessage, 1232), 0, false)
 	if len(response) != 0 {
 		t.Fatalf("an INIT of a removed credential got %d bytes", len(response))
+	}
+}
+
+// A credential that leaves the index leaves the probe limiter too, and a device
+// that probed and went quiet does not hold a slot of the table.
+func TestRemovedCredentialLeavesTheProbeLimiter(t *testing.T) {
+	server, _ := zoneTestServer(t)
+	alice, bob := testCredential(t, 0x11), testCredential(t, 0x22)
+	server.SetCredentialIndex(indexOf(t, alice, bob))
+
+	probePayload := make([]byte, mtuProbeDownMinSize)
+	copy(probePayload[1:1+mtuProbeCodeLength], []byte{1, 2, 3, 4})
+	binary.BigEndian.PutUint16(probePayload[mtuProbeUpMinSize:], 100)
+	raw, err := VpnProto.BuildRaw(VpnProto.BuildOptions{PacketType: Enums.PACKET_MTU_DOWN_REQ, Payload: probePayload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, credential := range []security.Credential{alice, bob} {
+		probe, err := security.SealProbe(credential, testServerPublic(t), raw, time.Now(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response := server.HandleQuery(resolverA, tunnelQueryEDNS(t, probe, 4096), 0, false); !hasData(response) {
+			t.Fatalf("the probe of %s was not answered", credential.ID)
+		}
+	}
+	if got := server.probeLimiter.Len(); got != 2 {
+		t.Fatalf("the limiter holds %d devices, want 2", got)
+	}
+	server.SetCredentialIndex(indexOf(t, bob))
+	if got := server.probeLimiter.Len(); got != 1 {
+		t.Fatalf("the limiter holds %d devices after alice was removed, want 1", got)
+	}
+	server.SetCredentialIndex(nil)
+	if got := server.probeLimiter.Len(); got != 0 {
+		t.Fatalf("the limiter holds %d devices after the index was cleared", got)
 	}
 }

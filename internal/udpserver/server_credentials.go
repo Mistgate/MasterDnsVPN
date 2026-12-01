@@ -35,6 +35,15 @@ func (s *Server) SetCredentialIndex(index security.CredentialIndex) {
 	}
 	s.credentialIndex.Set(index)
 	s.closeSessionsNotIn(index)
+	// A removed credential leaves the probe limiter at once; the others are
+	// forgotten when they have been idle for the replay window.
+	s.probeLimiter.Retain(func(kid [security.CredentialIDSize]byte) bool {
+		if index == nil {
+			return false
+		}
+		_, ok := index.Lookup(kid)
+		return ok
+	})
 }
 
 func (s *Server) closeSessionsNotIn(index security.CredentialIndex) {

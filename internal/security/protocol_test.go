@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -991,5 +992,102 @@ func BenchmarkOpenSessionInit(b *testing.B) {
 				OpenSessionInit(message, v.serverKey, v.index, now, nil)
 			}
 		})
+	}
+}
+
+func probeNonce(ts uint32, id uint64) [chacha20poly1305.NonceSize]byte {
+	var nonce [chacha20poly1305.NonceSize]byte
+	binary.BigEndian.PutUint32(nonce[:4], ts)
+	binary.BigEndian.PutUint64(nonce[4:], id)
+	return nonce
+}
+
+func deviceKID(i int) [CredentialIDSize]byte {
+	var kid [CredentialIDSize]byte
+	binary.BigEndian.PutUint64(kid[:], uint64(i)+1)
+	return kid
+}
+
+// More than 4096 different devices probe over time, each once and then never
+// again: the limiter must forget the idle ones, and must keep refusing a replay
+// for as long as the replay is possible.
+func TestProbeLimiterForgetsIdleDevices(t *testing.T) {
+	limiter := NewProbeLimiter()
+	base := time.Unix(1_700_000_000, 0)
+	const devices = 3 * maxProbeCredentials
+	for i := 0; i < devices; i++ {
+		now := base.Add(time.Duration(i) * 130 * time.Second) // each device is alone in its window
+		nonce := probeNonce(uint32(now.Unix()), uint64(i))
+		if !limiter.Allow(deviceKID(i), nonce, now) {
+			t.Fatalf("device %d of a rotation was refused; the limiter holds %d entries", i, limiter.Len())
+		}
+		if limiter.Allow(deviceKID(i), nonce, now.Add(time.Second)) {
+			t.Fatalf("device %d: a replay inside the freshness window was admitted", i)
+		}
+		if limiter.Len() > 3 {
+			t.Fatalf("after %d devices the limiter holds %d entries, idle ones are not dropped", i+1, limiter.Len())
+		}
+	}
+
+	// Many devices at once: the table fills with devices that are all inside
+	// their replay window, the next one waits, and is admitted when the window
+	// of the others has passed. Nothing that is still remembered is dropped.
+	limiter = NewProbeLimiter()
+	for i := 0; i < maxProbeCredentials; i++ {
+		if !limiter.Allow(deviceKID(i), probeNonce(uint32(base.Unix()), uint64(i)), base) {
+			t.Fatalf("device %d of %d was refused", i, maxProbeCredentials)
+		}
+	}
+	extra := deviceKID(maxProbeCredentials)
+	if limiter.Allow(extra, probeNonce(uint32(base.Unix()), 999_999), base.Add(30*time.Second)) {
+		t.Fatal("a device beyond the table was admitted while every entry is inside its replay window")
+	}
+	if limiter.Allow(deviceKID(0), probeNonce(uint32(base.Unix()), 0), base.Add(30*time.Second)) {
+		t.Fatal("a replay was admitted by a full table")
+	}
+	// A probe stamped at base stays remembered until base+120 s; just after the
+	// freshness window of all of them, the table is swept and the newcomer fits.
+	later := base.Add(InitTimestampWindow + 2*time.Second)
+	if !limiter.Allow(extra, probeNonce(uint32(later.Unix()), 999_999), later) {
+		t.Fatal("a new device was refused after the replay window of every entry had passed")
+	}
+	if limiter.Len() != 1 {
+		t.Fatalf("expected the idle entries to be gone, the limiter holds %d", limiter.Len())
+	}
+	// A device that still has a nonce to remember is not forgotten by a sweep.
+	limiter = NewProbeLimiter()
+	nonce := probeNonce(uint32(base.Unix()), 7)
+	limiter.Allow(deviceKID(1), nonce, base)
+	limiter.Allow(deviceKID(2), probeNonce(uint32(base.Add(110*time.Second).Unix()), 8), base.Add(110*time.Second))
+	limiter.Allow(deviceKID(3), probeNonce(uint32(base.Add(200*time.Second).Unix()), 9), base.Add(200*time.Second))
+	if limiter.Len() != 2 {
+		t.Fatalf("device 1 (idle) should be gone and devices 2 and 3 kept, the limiter holds %d", limiter.Len())
+	}
+	if limiter.Allow(deviceKID(3), probeNonce(uint32(base.Add(200*time.Second).Unix()), 9), base.Add(201*time.Second)) {
+		t.Fatal("the nonce of a remembered device was forgotten")
+	}
+}
+
+func TestProbeLimiterRetainDropsRemovedCredentials(t *testing.T) {
+	limiter := NewProbeLimiter()
+	now := time.Unix(1_700_000_000, 0)
+	for i := 0; i < 10; i++ {
+		limiter.Allow(deviceKID(i), probeNonce(uint32(now.Unix()), uint64(i)), now)
+	}
+	limiter.Retain(func(kid [CredentialIDSize]byte) bool { return kid != deviceKID(3) && kid != deviceKID(4) })
+	if limiter.Len() != 8 {
+		t.Fatalf("expected 8 devices after removing two, got %d", limiter.Len())
+	}
+	// The removed device starts from nothing if it ever returns.
+	if !limiter.Allow(deviceKID(3), probeNonce(uint32(now.Unix()), 3), now) {
+		t.Fatal("a returning device was refused")
+	}
+	// A kept device keeps its replay memory.
+	if limiter.Allow(deviceKID(5), probeNonce(uint32(now.Unix()), 5), now) {
+		t.Fatal("a kept device lost its replay memory")
+	}
+	limiter.Retain(nil)
+	if limiter.Len() != 0 {
+		t.Fatalf("Retain(nil) must forget everything, %d left", limiter.Len())
 	}
 }

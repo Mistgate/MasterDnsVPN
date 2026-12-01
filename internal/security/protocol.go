@@ -888,14 +888,77 @@ type probeBudget struct {
 
 // ProbeLimiter admits each authenticated probe at most once, only while its
 // timestamp is within InitTimestampWindow, and at most ProbeBudgetPerMinute
-// times per minute per credential.
+// times per minute per credential. It is keyed by the credential's kid as the
+// server unmasked it, so a device has one entry although the id on the wire
+// changes with every message, and only devices that authenticated get one.
+//
+// An entry holds the nonces of the probes it admitted until their timestamps
+// leave the freshness window. Once it holds none and its minute is over it says
+// nothing a new entry would not, and is dropped, so the table follows the
+// devices that probed within the last few minutes rather than every device the
+// server ever saw.
 type ProbeLimiter struct {
-	mu    sync.Mutex
-	byKID map[[CredentialIDSize]byte]*probeBudget
+	mu        sync.Mutex
+	byKID     map[[CredentialIDSize]byte]*probeBudget
+	nextSweep time.Time
 }
+
+// probeSweepInterval is how often Allow looks for idle entries. A sweep also
+// runs whenever the table is full.
+const probeSweepInterval = time.Minute
 
 func NewProbeLimiter() *ProbeLimiter {
 	return &ProbeLimiter{byKID: make(map[[CredentialIDSize]byte]*probeBudget)}
+}
+
+// Len is the number of devices the limiter currently remembers.
+func (l *ProbeLimiter) Len() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.byKID)
+}
+
+// Retain forgets every device for which keep returns false: the credentials the
+// server no longer has. (A credential that comes back within the freshness
+// window starts with no memory of its probes.)
+func (l *ProbeLimiter) Retain(keep func(kid [CredentialIDSize]byte) bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for kid := range l.byKID {
+		if keep == nil || !keep(kid) {
+			delete(l.byKID, kid)
+		}
+	}
+}
+
+func (b *probeBudget) prune(nowUnix int64) {
+	for old, expires := range b.seen {
+		if nowUnix > expires {
+			delete(b.seen, old)
+		}
+	}
+}
+
+// idle reports that the entry has no nonce to remember and no budget to keep.
+func (b *probeBudget) idle(now time.Time) bool {
+	return len(b.seen) == 0 && (now.Sub(b.windowStart) >= time.Minute || now.Before(b.windowStart))
+}
+
+func (l *ProbeLimiter) sweepLocked(now time.Time) {
+	nowUnix := now.Unix()
+	for kid, budget := range l.byKID {
+		budget.prune(nowUnix)
+		if budget.idle(now) {
+			delete(l.byKID, kid)
+		}
+	}
+	l.nextSweep = now.Add(probeSweepInterval)
 }
 
 func (l *ProbeLimiter) Allow(kid [CredentialIDSize]byte, nonce [chacha20poly1305.NonceSize]byte, now time.Time) bool {
@@ -908,20 +971,20 @@ func (l *ProbeLimiter) Allow(kid [CredentialIDSize]byte, nonce [chacha20poly1305
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !now.Before(l.nextSweep) || len(l.byKID) >= maxProbeCredentials {
+		l.sweepLocked(now)
+	}
 	budget := l.byKID[kid]
 	if budget == nil {
 		if len(l.byKID) >= maxProbeCredentials {
+			// 4096 devices probed within the last few minutes: not one of them
+			// can be forgotten without letting a captured probe be replayed.
 			return false
 		}
 		budget = &probeBudget{windowStart: now, seen: make(map[[chacha20poly1305.NonceSize]byte]int64)}
 		l.byKID[kid] = budget
 	}
-	nowUnix := now.Unix()
-	for old, expires := range budget.seen {
-		if nowUnix > expires {
-			delete(budget.seen, old)
-		}
-	}
+	budget.prune(now.Unix())
 	if now.Sub(budget.windowStart) >= time.Minute || now.Before(budget.windowStart) {
 		budget.windowStart = now
 		budget.count = 0
