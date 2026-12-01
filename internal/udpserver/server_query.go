@@ -141,7 +141,11 @@ func (s *Server) finalizeResponse(qc *queryContext, request []byte, response []b
 		// The answer was built from a request that did not parse as a whole;
 		// it holds the header and at most the question, never more than the
 		// request, but keep the guarantee explicit.
-		if !qc.tcp && len(response) > len(request) && len(response) >= 12 {
+		limit := qc.responseLimit(request)
+		if len(response) > limit {
+			if qc.tcp || len(response) < 12 || limit < 12 {
+				return nil
+			}
 			return truncatedHeader(response)
 		}
 		return response
@@ -157,7 +161,7 @@ func (s *Server) finalizeResponse(qc *queryContext, request []byte, response []b
 		return nil
 	}
 	truncated, err := DnsParser.BuildTruncated(request, qc.parsed, qc.inZone)
-	if err != nil {
+	if err != nil || len(truncated) > limit {
 		return nil
 	}
 	s.stats.truncated.Add(1)
@@ -231,10 +235,8 @@ func (b *sourceBudget) allow(addr netip.Addr, n int, now time.Time) bool {
 	bucket := b.buckets[key]
 	if bucket == nil {
 		if len(b.buckets) >= maxBudgetBuckets {
-			// Too many networks to track: this is a spoofing flood. Answers
-			// to untracked networks stay no longer than their queries, so
-			// the amplification stays at 1.0.
-			return true
+			// Untracked networks must not receive an amplifying answer.
+			return false
 		}
 		bucket = &budgetBucket{tokens: b.burst, last: now}
 		b.buckets[key] = bucket
