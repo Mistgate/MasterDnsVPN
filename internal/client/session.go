@@ -174,8 +174,7 @@ func (c *Client) applySessionInitPacket(message []byte, verifyCode [4]byte) erro
 	if sessionAccept.HasClientPolicySync {
 		c.applySessionClientPolicy(sessionAccept.ClientPolicy)
 	}
-	c.sessionReady = true
-	c.sessionReadyFlag.Store(true)
+	c.sessionReady = true // announced (SessionReady) by startSessionRuntime
 	c.lastAuthRxUnixNano.Store(time.Now().UnixNano())
 	c.clearSessionInitBusyUntil()
 	c.resetSessionInitStateLocked()

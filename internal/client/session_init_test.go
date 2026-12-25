@@ -342,8 +342,11 @@ func TestInitializeSessionRequestAfterResetReadsRequestedReplyMode(t *testing.T)
 	if err := c.initializeSessionRequest(); err != nil {
 		t.Fatalf("initializeSessionRequest returned error: %v", err)
 	}
-	if !c.SessionReady() || c.responseMode != mtuProbeBase64Reply {
-		t.Fatalf("unexpected session state: ready=%v mode=%d", c.SessionReady(), c.responseMode)
+	if !c.sessionReady || c.responseMode != mtuProbeBase64Reply {
+		t.Fatalf("unexpected session state: ready=%v mode=%d", c.sessionReady, c.responseMode)
+	}
+	if c.SessionReady() {
+		t.Fatal("the session is announced before its runtime runs: a stream opened now would be closed by StartAsyncRuntime")
 	}
 }
 

@@ -64,6 +64,10 @@ func (c *Client) runtimePacketDuplicationCount(packetType uint8) int {
 // StopAsyncRuntime stops all running workers (Readers, Writers, Processors).
 // It ensures the UDP socket is closed and all goroutines exit.
 func (c *Client) StopAsyncRuntime() {
+	// First, so that OpenStream either registers its stream before
+	// CloseAllStreams below or sees that the session is gone.
+	c.sessionReadyFlag.Store(false)
+
 	if c.asyncCancel != nil {
 		c.log.Debugf("\U0001F6D1 <yellow>Stopping Async Runtime...</yellow>")
 		c.asyncCancel()

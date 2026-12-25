@@ -493,12 +493,10 @@ func (c *Client) Run(ctx context.Context) error {
 
 				sessionInitRetryFailures = 0
 				sessionInitRetryDelay = 0
-				if err := c.StartAsyncRuntime(ctx); err != nil {
+				if err := c.startSessionRuntime(ctx); err != nil {
 					c.log.Errorf("<red>❌ Async Runtime failed to launch: %v</red>", err)
 					return err
 				}
-
-				c.InitVirtualStream0()
 
 				if c.pingManager != nil {
 					c.pingManager.Start(ctx)
@@ -538,6 +536,18 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// startSessionRuntime starts what carries an accepted session and only then
+// announces it: StartAsyncRuntime begins by closing every stream, so a stream
+// opened before that would be lost.
+func (c *Client) startSessionRuntime(ctx context.Context) error {
+	if err := c.StartAsyncRuntime(ctx); err != nil {
+		return err
+	}
+	c.InitVirtualStream0()
+	c.sessionReadyFlag.Store(true)
+	return nil
 }
 
 // sessionLivenessTimeout is how long an established session may receive no
