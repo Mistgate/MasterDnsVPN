@@ -440,7 +440,13 @@ func (c *Client) asyncStreamCleanupWorker(ctx context.Context) {
 						s.SetStatus(streamStatusDraining)
 					}
 				case arq.StateHalfClosedLocal, arq.StateHalfClosedRemote, arq.StateClosing:
-					if s.StatusValue() != streamStatusCancelled {
+					switch s.StatusValue() {
+					case streamStatusCancelled:
+					case streamStatusSocksConnecting, streamStatusConnecting:
+						// The target answered and closed at once, and its close overtook the
+						// answer to the connect. That answer is still to come, and the
+						// handlers drop it for a closing stream.
+					default:
 						s.SetStatus(streamStatusClosing)
 					}
 				case arq.StateTimeWait:
