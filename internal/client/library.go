@@ -18,8 +18,10 @@ import (
 // opened as in-process connections, with no SOCKS listener in between.
 
 // ErrNoSession is returned when a stream or a DNS query is asked for while the
-// client has no session.
+// client has no session, or loses it before the server answers the connect.
 var ErrNoSession = errors.New("the tunnel has no session")
+
+var errStreamClosed = errors.New("the tunnel closed the stream before the server answered")
 
 // DialError is returned by OpenStream when the server refuses or fails the
 // connect. Reply is the SOCKS5 reply code that describes the failure.
@@ -107,6 +109,11 @@ func (c *Client) OpenStream(ctx context.Context, host string, port uint16) (net.
 		_ = outer.Close()
 		return nil, errors.New("stream is not an ARQ stream")
 	}
+	if !c.SessionReady() { // it went down after the check above, maybe before the stream was there to be closed
+		s.Close()
+		_ = outer.Close()
+		return nil, ErrNoSession
+	}
 	if c.log != nil {
 		c.log.Infof("\U0001F50C <green>New TCP CONNECT to <cyan>%s:%d</cyan>, Stream ID: <cyan>%d</cyan></green>", host, port, streamID)
 	}
@@ -127,18 +134,29 @@ func (c *Client) OpenStream(ctx context.Context, host string, port uint16) (net.
 		)
 	}
 
+	var reply byte
 	select {
-	case reply := <-result:
-		if reply != SOCKS5_REPLY_SUCCESS {
+	case reply = <-result:
+	case <-s.closed:
+		select {
+		case reply = <-result: // the server answered and closed at once
+		default:
 			_ = outer.Close()
-			return nil, &DialError{Reply: reply}
+			if !c.SessionReady() {
+				return nil, ErrNoSession
+			}
+			return nil, errStreamClosed
 		}
-		return outer, nil
 	case <-ctx.Done():
 		c.handlePendingSOCKSLocalClose(streamID, "dial cancelled")
 		_ = outer.Close()
 		return nil, ctx.Err()
 	}
+	if reply != SOCKS5_REPLY_SUCCESS {
+		_ = outer.Close()
+		return nil, &DialError{Reply: reply}
+	}
+	return outer, nil
 }
 
 // ResolveDNS sends a DNS query through the tunnel; the server resolves it. It

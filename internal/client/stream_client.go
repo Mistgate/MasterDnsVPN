@@ -47,7 +47,10 @@ type Stream_client struct {
 	LocalSocksVersion byte
 	// libResult, when set, receives the SOCKS reply code of the connect instead
 	// of the reply being written to NetConn (streams opened by OpenStream).
-	libResult          chan byte
+	libResult chan byte
+	// closed is closed when the stream is finalized, so that OpenStream does not
+	// wait for an answer that cannot come any more.
+	closed             chan struct{}
 	NetConn            net.Conn
 	CreateTime         time.Time
 	LastActivityTime   time.Time
@@ -123,6 +126,7 @@ func (c *Client) new_stream(streamID uint16, conn net.Conn, targetPayload []byte
 		PendingInboundData: make(map[uint16][]byte),
 		InitialPayload:     targetPayload,
 		PriorityCounts:     make(map[int]int),
+		closed:             make(chan struct{}),
 
 		txQueue: mlq.New[*clientStreamTXPacket](c.cfg.EffectiveStreamQueueInitialCapacity()),
 
@@ -367,6 +371,9 @@ func (s *Stream_client) finalizeAfterARQClose() {
 		}
 
 		s.cleanupResources()
+		if s.closed != nil {
+			close(s.closed)
+		}
 	})
 }
 
