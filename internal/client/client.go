@@ -78,8 +78,8 @@ type Client struct {
 	sessionCipher    *security.SessionCipher
 	responseMode     uint8
 	sessionReady     bool
-	// sessionReadyFlag mirrors sessionReady for readers outside the client's
-	// own goroutines (SessionReady).
+	// sessionReadyFlag is what readers outside the client's own goroutines see
+	// (SessionReady): sessionReady, and its runtime runs.
 	sessionReadyFlag   atomic.Bool
 	initStateMu        sync.Mutex
 	sessionInitReady   bool
